@@ -49,9 +49,19 @@ branch on the runtime M, and keeping it out of the traced region avoids baking
 a symbolic ``M <= 8`` guard into the compiled graph.
 """
 
+import contextlib
 import os
 
 import torch
+
+# Register the ROCm extension before the import-time capability probes below:
+# the `torch.ops._rocm_C` namespace is lazy, so otherwise the decisions baked in
+# here (which custom ops to register, whether W8A16 is engaged) depend on
+# whether some earlier import happened to touch the extension.  Same pattern as
+# `vllm/platforms/rocm.py` and `gfx906_fp8.py`; a tree without the extension
+# keeps the previous (op-missing) behaviour.
+with contextlib.suppress(ImportError):
+    import vllm._rocm_C  # noqa: F401
 
 from vllm import _custom_ops as ops
 from vllm import envs

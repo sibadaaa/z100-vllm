@@ -107,6 +107,17 @@ cmake --build /mnt/game/port/build-sync/temp -j 4 --target _rocm_C
 所以路径 B 的做法是：**源码重编少数 TU + 复用其余已验证对象 + 用 CMake 原始
 链接参数重链**，产物小步可回滚。
 
+**relink 孪生源已入库（S111f）**：relink 用的 `.hip` 孪生源不再是本地副本，
+`csrc/rocm/{w8a8_sdot4,fp8_emu_gemm}.hip` 已随 `c0606f39` 进仓库
+（`.gitignore` 的 `*.hip` 整体忽略里为这 5 个源开了白名单：3 个 CMake 直编 +
+这 2 个 relink 孪生）。**开工 md5 门**（基线见 `.s111f/whitelist_md5.txt`）：
+
+```bash
+md5sum csrc/rocm/{w8a8_sdot4,fp8_emu_gemm}.hip   # 与台账基线逐字符比对
+```
+
+不一致就先查是不是有人手改了孪生源 —— 孪生源与 `.cu` 双源必须逐 hunk 同步。
+
 ### 3.2 参数从哪来
 
 编译与链接参数不手写，取自 `.s56/rocm_c_rebuild/stmt.txt`（CMake 的
@@ -175,6 +186,18 @@ OUT=.s99/arms/build_pc bash .s99/build.sh
 | `.s89/arms/fp8_emu.hip.o` | FP8 emu GEMM（S89 定版） |
 | `.s89/arms/t1int8.hip.o` | attention inner 默认变体 |
 | `.s97/arms/phsr.hip` | 当前生产 attention 源 |
+
+### 3.6 写操作雷区：写仓库文件前先 `realpath`，禁止跟随软链写
+
+S111 事故（`.s111/recovery/RECOVERY.md`）：影子树是"每项 symlink 回真实仓库"，
+脚本用 `open(影子路径, "w")` 写文件时 **Python 跟随符号链接**，把仓库里未提交的
+`gfx906_sdot4.py` 截断成残片，靠 `__pycache__` 字节码才重建回来。规则：
+
+1. 任何对仓库文件的写，先 `realpath <path>` + `test -L <path>`，确认落点是真实
+   文件；**软链一律不许跟写**；
+2. 改写影子树里的文件，先 `bash .s111f/materialize.sh <tree> <rel>` 把它换成真
+   副本（脚本内置 `*s111f-tree-*` / `*s111-tree-*` 路径断言），再写副本；
+3. 覆盖前留 md5：`md5sum <path>`，出事后用它确认是否被动过。
 
 ## 4. 编译门禁（换装前必须全过）
 
