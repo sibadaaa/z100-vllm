@@ -57,7 +57,7 @@
 | `VLLM_DCU_FP8_EMU_FASTPATH=1` | eager 下绕过 `torch.ops.vllm.fp8_emu_mm*`，直调 `_rocm_C` 裸 op | O1 |
 | `VLLM_DCU_FP8_QUANT_FASTPATH=1` | 激活量化跳过 `QuantFP8.forward_hip/forward_cuda` 与逐次分支 | O2 |
 | `VLLM_DCU_FP8_DECODE_CFG=35` | 选定 O3 的 BK=64/BN=32 tile kernel（`16` = 改动前） | O3 |
-| `VLLM_DCU_FP8_STREAM_MAX_M=8` | M≥8 时不用 streaming（`unset` = 改动前行为） | O4 |
+| `VLLM_DCU_FP8_STREAM_MAX_M=8` | M≥8 时不用 streaming（`unset` = 改动前行为）；**不发布（终审）**：分叉属 stream vs tile 路径本身，非 cfg 因子 | O4 |
 | `VLLM_DCU_FP8_FUSE_QUANT=1` | 量化并入 emu GEMM（O5，见 §6） | O5 |
 
 ## 4. O1 — 去掉 `torch.library` custom_op 包装税
@@ -164,6 +164,22 @@ stream），插在 `stream_block_select` 的 `want/M` 守卫之后。
 > 逐 bit 相同，因此「换路由就改求和序」这一解释与探针数据冲突；window Q 用
 > `cand16_qt_on`（cfg16+gate）判别「路由切换」与「cfg35 kernel」谁是真因，并复核 wP 的分歧
 > prompt 在 `cand35_qt_off` 下是否也分歧。**在判别结果出来前，本项状态是「已实现、已测量、未发布」。**
+
+> **终审（2026-11-19 补记，S111）**：判别实验已在窗口 Q 完成 —— `cand16_qt_on`
+> （cfg16 tile + gate=8）parity 同样失败，且与 `cand35_qt_on` 的 token 流逐字节相同（8/8）；
+> `cand35_qt_off` parity 干净（8/8）。分叉属于 **stream vs tile 路径本身**，cfg 无罪；
+> synthetic 微基准够不到真实激活分位差，所以 kernel-dev 的 `bitwise_equal` 日志不能推翻本结论。
+> 见 [`s23-o6-o3o4-e2e.md`](s23-o6-o3o4-e2e.md) §4/§4b，数据 `.s23/w1/O6/{wP,wQ}/`。
+> O4 状态：**已实现、不可发布（终审）**。发布行补注：判别臂已钉死原因 ——
+> stream vs tile 路径差，非 cfg 因子。
+>
+> **S111 复核勘误**：设计图 §4.2 预注册的"现役 vs `o3_control` capture 逐 token 对拍"
+> **无法执行** —— `.s23/w1/O6/wP/o3_control/parity/` 只保留了 `capture.log`，
+> `o3_control.json` 没有留存（全盘无副本）。S111 改用两级间接证据：现役 `.so`
+> （`9ce7f53d…`，stream 路径）对同 8 条 prompt 各 3 次 greedy capture **臂内逐字节稳定**
+> （`runs/s111/t3/live_capture.json`），且 8 条 prompt 的 token 数
+> （8/54/412/465/1678/1643/3254/16）与 §4 表逐个相同。该判定因此记为**不可判**，
+> 既不翻案也不新增死刑。
 
 ## 8. O1/O2 的端到端横评（四窗口，全部同窗口 A/B）
 
