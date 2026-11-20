@@ -172,6 +172,26 @@ torch::Tensor fp16_gemv_stream_m1_meta(torch::Tensor x, torch::Tensor w,
                                        std::optional<torch::Tensor> bias,
                                        int64_t nthreads);
 
+// S103 WP-D: the same streaming geometry for 1 <= M <= 8 tokens.  One pass
+// over the [N, K] fp16 weight serves every token of the step (M = 1 keeps
+// fp16_gemv_stream_m1; M >= 2 is where the old routing read the head about
+// three times).
+torch::Tensor fp16_gemv_stream_mn(torch::Tensor x, torch::Tensor w,
+                                  std::optional<torch::Tensor> bias,
+                                  int64_t nthreads);
+
+torch::Tensor fp16_gemv_stream_mn_meta(torch::Tensor x, torch::Tensor w,
+                                       std::optional<torch::Tensor> bias,
+                                       int64_t nthreads);
+
+// S103 WP-E: pin the streaming GEMV A/B arm for the rest of this process:
+// rows/nt (stream_block_select geometry), cpl (W lane width in uint4),
+// chains (dot2 chain grouping, M >= 2), pk (fp16-pair MAC, M >= 2).  -1 =
+// auto (env/default).  Probe-sweep convenience: one .so, many geometries,
+// no rebuild.
+void set_gemv_arm(int64_t rows, int64_t nt, int64_t cpl, int64_t chains,
+                  int64_t pk);
+
 // Materialize one layer's fp8 weight (times its block scales) into fp16,
 // keeping the [N, K] row order so the caller can hand `out.t()` to a row-major
 // GEMM.  In-place on `out`; no allocation, so the buffer can be reused across

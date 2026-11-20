@@ -2,7 +2,7 @@
 
 > 服务：`z100-vllm-mtp2`（systemd 系统单元，开机自启，崩溃 15 s 后自动拉起）
 > 地址：`0.0.0.0:8000`，鉴权 `/mnt/game/host-serve/api-key`（Bearer token）
-> 模型：`/mnt/game/models/Qwen3.8-27B-FP8`，TP=4，`--dtype float16`
+> 模型：`/mnt/game/models/Qwen3.8-27B-FP8`，TP=2（S101），`--dtype float16`
 
 ## 一、启动链（固化后只有一条）
 
@@ -19,10 +19,10 @@ z100-vllm-mtp2.service
 |---|---|---|
 | `serve_deploy.sh` | 已采纳的 `VLLM_*`/`S59_*`/`KV_DTYPE` 旋钮 | 改默认值或单次 `X=... bash serve_deploy.sh` |
 | `launch_mtp2.sh` | `vllm serve` CLI、编译缓存、HCC/DTK 环境 | 一般不动；A/B 用 `COMPILATION_CONFIG`/`SPEC_OFF` |
-| systemd 单元 + drop-in | 拉起 serve_deploy + 同值 `Environment=` | 有 root 时删 drop-in（脚本已同值） |
+| systemd 单元 + drop-in | 拉起 serve_deploy；只保留 timeout/dynk/MAX_SEQS/缓存根 | 有 root 时删 drop-in |
 
-`serve_deploy.sh` 与 drop-in 的取值已逐项对拍一致（143 个策略旋钮 + 命令行逐字相同），
-两种启动路径等价。
+S102 起，投机 k、capture sizes、retention 只在 `serve_deploy.sh` 里定义；systemd
+drop-in 不再持有 `COMPILATION_CONFIG`（旧值会 shadow k=3 的图形状）。
 
 ## 二、常用命令
 
@@ -33,22 +33,29 @@ bash start.sh restart      # 重启 + 等健康
 bash start.sh stop         # 停止（端口空出，清孤儿 worker）
 bash start.sh logs -f      # 跟随日志
 bash start.sh config       # 干跑：打印解析后的 env + 命令行（不启动）
+
+# 空闲卡 2/3 上的 TP=2 MTP k=3 独立臂（与生产并存，默认 127.0.0.1:8002）
+bash start_tp2_optimal.sh [--no-wait|status|logs|restart|stop]
+bash stop_tp2_optimal.sh
 ```
 
 `stop.sh` 保留为兼容入口（等价 `start.sh stop`）。
 
-## 三、当前采纳栈（2026-11-15）
+## 三、当前采纳栈（2026-11-19，S106）
 
 | 层 | 配置 | 收益 / 说明 |
 |---|---|---|
-| 投机 | MTP k=2（模型自带 `mtp.*`） | W1 配对 +33.6%/+34.6%；TTFT +1.7 s |
-| 图 | `FULL_DECODE_ONLY`，capture `[2,3,6,12]` | S55 采纳；decode TPOT 主收益 |
+| 投机 | **MTP k=3**（模型自带 `mtp.*`） | S102：单流 56.0 tok/s / 17.9 ms TPOT（同口径 k=2 为 51.9 / 19.3）；线上 M=1→k=3 实测 29.5→43.9 tok/s、TPOT 32.1→20.9 ms |
+| 图 | `FULL_DECODE_ONLY`，capture `[1,2,4,8]` | k=3 的 verify 为 4/8 行；k=4（M=5）已撞 GEMV 悬崖 |
 | KV | `int8_per_token_head` | KV 容量 1.03M→1.97M token；c=4 TPOT −10% |
+| decode attn 内环 | **S106：TP2 放行 int8-KV HIP 内环**（`gate_fix.patch` 已落源码） | 131k ITL 164.64→77.81 ms（−52.7%）、32k −26.5%、8k −10.4%、512 −1.0%；prefill ±0.5% 零变化；接受长度逐组一致。有损数值面（Q int8，greedy 2/8 分叉、logprob max 5.7e-2）2026-11-19 实测签收；回滚 = `git checkout vllm/v1/attention/ops/triton_unified_attention.py`（基线 md5 `184ce428`） |
 | prefill GEMM | `VLLM_DCU_PREFILL_INT8_PC=1`，`MIN_M=1024` | S99/S100a：8k −16.9%、32k −19.4%、131k −11.8% |
 | attention | HIP inner（decode S53 + prefill S58），3D 门 4096 | 131k kernel 1491→1126 ms |
-| 前缀缓存 | `--prefix-match-unit 16` + mamba checkpoint + retention 1616 | 131k 共享前缀+8k 尾 332.7→44.4 s |
+| 前缀缓存 | `--prefix-match-unit 16` + mamba checkpoint + retention 1632 | 131k 共享前缀+8k 尾 332.7→44.4 s |
 | GEMV/AR | S34 栈 + S41 wholea + S40 lm_head + S44 混合融合 | S44 配对 +4.25%/+2.81% |
 | 调度 | Mamba partial-tail stop = 1（S100b B2 否决） | 保住 n-16 checkpoint，多轮 4.5x |
+
+并发上限：`MAX_SEQS=2`（TP2 上 k>=2 + c=4 的 M=12 批已实测损坏，脚本默认值也是 2）。
 
 策略指纹：`FP 71c3af949b564865`（`journalctl -u z100-vllm-mtp2 | grep "policy: FP"`）。
 
@@ -109,3 +116,5 @@ bash start.sh restart
 | 2026-11-14 | S97 phsr 内核 | `.s97/deploy-adopt.md` |
 | 2026-11-15 | S99 int8 prefill GEMM + S100a MIN_M=1024 | `.s99/deploy-adopt.md`、`runs/s100a-minm1024/` |
 | 2026-11-15 | S100b B2 否决（tail stop 保持 1） | `runs/s100b-tailoff/RESULT.md` |
+| 2026-11-17 | S101 生产切 TP=2 | `/mnt/game/tp2test/REPORT-tp2-vs-tp4.md` |
+| 2026-11-17 | S102 TP=2 最优 MTP k=3（capture [1,2,4,8]、retention 1632） | `runs/k-sweep-20261117/RESULT.md`、`runs/tp2-optimal/ADOPT.md` |

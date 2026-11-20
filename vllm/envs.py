@@ -242,6 +242,11 @@ if TYPE_CHECKING:
     # bf16_emu_gemv dot2 route.  Not bit-identical (different accumulation
     # order); numeric gate max|delta| <= 3e-4 + the S29 logprob board.
     VLLM_DCU_FP16_GEMV_STREAM: bool = False
+    # S103 WP-D: the 1..8 token sibling of the streaming fp16 GEMV
+    # (fp16_gemv_stream_mn).  One pass over the lm_head weight serves every
+    # token of the step instead of ~three.  Same numeric contract as
+    # VLLM_DCU_FP16_GEMV_STREAM (dot2 order, max|delta| gate).
+    VLLM_DCU_FP16_GEMV_MN: bool = False
     # S53-ATTN: gfx906 decode attention inner-loop rebuild (HIP dot2) --
     # registered so the EngineCore workers inherit it (the worker env is
     # rebuilt from this registry; unregistered VLLM_* vars are dropped).
@@ -1647,6 +1652,11 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # (fp16_gemv_stream_m1) when "true"/"1" (see the field annotation).
     "VLLM_DCU_FP16_GEMV_STREAM": lambda: (
         os.getenv("VLLM_DCU_FP16_GEMV_STREAM", "False").lower() in
+        ("true", "1")
+    ),
+    # S103 WP-D: 1..8 token lm_head GEMV (one weight pass per step).
+    "VLLM_DCU_FP16_GEMV_MN": lambda: (
+        os.getenv("VLLM_DCU_FP16_GEMV_MN", "False").lower() in
         ("true", "1")
     ),
     # gfx906 scaled-MM dispatch threshold (see the annotation on the field).

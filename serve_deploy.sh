@@ -9,10 +9,11 @@
 #     VLLM_DCU_FP8_GEMV_MAX_M=8 bash serve_deploy.sh   # 单次 A/B
 # 回滚 = 去掉/改回对应行 + restart，不改代码、不换 .so（除非该行注明）。
 #
-# 当前采纳栈（2026-11-15）：
-#   MTP k=2 + FULL decode graph [2,3,6,12] + int8_per_token_head KV
-#   + prefix cache 16/1616 + S99 int8 per-channel prefill GEMM（MIN_M=1024）
+# 当前采纳栈（2026-11-19，S106）：
+#   MTP k=3 + FULL decode graph [1,2,4,8] + int8_per_token_head KV
+#   + prefix cache 16/1632 + S99 int8 per-channel prefill GEMM（MIN_M=1024）
 #   + S53/S58 HIP attention inner + S34 GEMV/AR 栈
+#   + S106 decode int8-KV HIP 内环 TP2 放行（有损数值面已实测签收）
 #   生产 .so：vllm/_rocm_C.abi3.so -> .s99/arms/build_pc（md5 3ccebe80）
 #   回滚点：  .s97/build_phsr（adba0acb）· .s93/_rocm_C_dot2（7d2ed2a2）
 #             · .s91/_rocm_C_kvint8fix（5af8b848）
@@ -22,14 +23,44 @@
 set -u
 cd /home/lyh/z100-vllm
 
+# ── 拓扑（S101：2026-11-17 起生产切 TP=2，卡 0/1；另两卡空出）──────────────
+# 回滚：把下面一行改回 TP="${TP:-4}" 后 restart（4 卡生产图缓存在 vllm-cache-g2）。
+# 实测对照见 /mnt/game/tp2test/REPORT-tp2-vs-tp4.md（TP2 ≈ TP4 单流 72%、c=4 53%）。
+export TP="${TP:-2}"
+export DEVICES="${DEVICES:-$(seq -s, 0 $((TP - 1)))}"
+# S102：MAX_SEQS=2 是 TP2 + MTP 的安全上限。c=4 会组成 M=12 verify 批，
+# TP2 上该形状已实测输出与输入无关（ms2.conf 记录），不能只靠 systemd
+# drop-in 限制——手工 `bash serve_deploy.sh` 也必须同值，否则图的 capture
+# 集合（[1,2,4,8]）也覆盖不到 M=12。
+export MAX_SEQS="${MAX_SEQS:-2}"
+
 # ── 运行时 / 图缓存 ─────────────────────────────────────────────────────────
 # S89 G2：MS16 臂的 graph cache 必须与旧根隔离，否则加载到 t1int8 期图。
-export VLLM_CACHE_ROOT="${VLLM_CACHE_ROOT:-/mnt/game/vllm-cache-g2}"
+# S101：图缓存含 all-reduce world size 与每卡分片 shape，跨 TP 复用会静默加载
+# 旧图（S89 事故模式），因此按 TP 选根，并强制覆盖 drop-in 里的
+# Environment=VLLM_CACHE_ROOT=/mnt/game/vllm-cache-g2。
+case "${TP}" in
+  2) export VLLM_CACHE_ROOT="/mnt/game/vllm-cache-tp2" ;;
+  4) export VLLM_CACHE_ROOT="${VLLM_CACHE_ROOT:-/mnt/game/vllm-cache-g2}" ;;
+  *) export VLLM_CACHE_ROOT="${VLLM_CACHE_ROOT:-/mnt/game/vllm-cache-tp${TP}}" ;;
+esac
 export VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS="${VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS:-2400}"
 # S51：90k prefill 的 conv1d 深在飞窗口会卡死计算环，逐 conv drain。
 export VLLM_GFX906_CONV_PREFILL_DRAIN="${VLLM_GFX906_CONV_PREFILL_DRAIN:-1}"
 # S55：FULL decode graph 下关 dyn-k（LO=0），否则 verify 行数抖动。
 export VLLM_S24_DYNK_LO="${VLLM_S24_DYNK_LO:-0}"
+
+# ── 投机（S102，2026-11-17 采纳：TP=2 最优 = MTP k=3）───────────────────────
+# 依据 runs/k-sweep-20261117/RESULT.md（同权重/同图、只改 k）：
+#   k=2 -> 51.9 tok/s / 19.3 ms TPOT；k=3 -> 56.0 / 17.9；k=4（M=5）45.5 / 22.0。
+#   k=3 的 verify 是 4 行，仍在 GEMV 快路；k=4 的 5 行撞内核悬崖（step +49%）。
+# capture 跟着 verify 行数走（MAX_SEQS=2：draft 1/2 行 + verify 4/8 行）。
+# retention 必须整除 scheduler_block_size：k=3 -> 1632（k=2 是 1616）。
+_S102_SPEC='{"method":"mtp","num_speculative_tokens":3}'
+_S102_GRAPH='{"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":[1,2,4,8]}'
+export SPEC_SET="${SPEC_SET:-${_S102_SPEC}}"
+export COMPILATION_CONFIG="${COMPILATION_CONFIG:-${_S102_GRAPH}}"
+export PREFIX_RETENTION_INTERVAL="${PREFIX_RETENTION_INTERVAL:-1632}"
 
 # ── 自定义 all-reduce（S33/S34，PCIe-only 4 rank）────────────────────────────
 export VLLM_DCU_CUSTOM_AR="${VLLM_DCU_CUSTOM_AR:-1}"
@@ -46,6 +77,9 @@ export VLLM_DCU_FP8_GEMV_M1="${VLLM_DCU_FP8_GEMV_M1:-1}"
 export VLLM_DCU_FP8_GEMV_MAX_M="${VLLM_DCU_FP8_GEMV_MAX_M:-16}"
 export VLLM_DCU_FP8_GEMV_WA="${VLLM_DCU_FP8_GEMV_WA:-1}"            # S41-A1 wholea
 export VLLM_DCU_FP16_GEMV_STREAM="${VLLM_DCU_FP16_GEMV_STREAM:-1}"  # S40-B1 lm_head
+# S103 WP-D：M=2..8 的 lm_head 单趟读（同一份权重只读一遍）。
+# 服务级实测：step 58.88 → 57.72 ms（-1.95%），TPOT 15.77 → 15.47。回滚 = 设 0。
+export VLLM_DCU_FP16_GEMV_MN="${VLLM_DCU_FP16_GEMV_MN:-1}"
 # 禁令（S45 审计）：
 #   VLLM_DCU_W8A16_SILU_MUL=1 已在 S49 否决（A 流量翻倍，down GEMV 534->319 GB/s）；
 #   VLLM_QWEN35_EMPTY_CORE_ATTN_OUT=1 会使贪心流分叉（core_attn_out 的 zeros 承重）。
@@ -62,6 +96,18 @@ export VLLM_GFX906_ATTN_PREFILL_HIP_INNER="${VLLM_GFX906_ATTN_PREFILL_HIP_INNER:
 export VLLM_GFX906_ATTN_PREFILL_3D_MIN_CTX="${VLLM_GFX906_ATTN_PREFILL_3D_MIN_CTX:-4096}"
 # S81：int8 KV 存储 + v_dot4 内层（有损格式，公式见 DEPLOY.md）。
 export KV_DTYPE="${KV_DTYPE:-int8_per_token_head}"
+# S106（2026-11-19 采纳）：decode int8-KV HIP 内环 TP2 放行。修 triton_unified_attention.py
+# 的派发门（int8 缓存实收 (blk, slot, nkv, hs+pad) 转置视图，dim2=head 轴，旧门
+# `stride(2)==head_size` 在 nkv=2 恒假 -> TP2 从未走过内环；新门按 k.size(1)==block_size
+# 判 slot 轴。TP4 一直没问题是因为 nkv=1 靠第一分支免检）。
+# 性能（runs/s106/summary.json，TP2/k=3）：131k ITL 164.64->77.81（-52.7%）、
+# 32k -26.5%、8k -10.4%、512 -1.0%；prefill 四档 ±0.5% 零变化；接受长度逐组一致。
+# 数值：HIP vs Triton3D max|Δ| 1.1e-4~3.5e-3（Q int8 vs fp16 的既有 S81 数值面，
+# 非逐位属预期）；服务级 greedy 2/8 分叉、logprob median 1e-4 / p95 1.2e-2 /
+# max 5.7e-2（1/551 分叉）。2026-11-19 用户实测复验无问题，显式签收该有损面
+# （处置同 S81 当年放行）。回滚：git checkout vllm/v1/attention/ops/triton_unified_attention.py
+# （基线 md5 184ce428）；补丁存 .s106/gate_fix.patch，数据在 runs/s106/。
+# 注：本刀是纯 Python 源码改动，没有 env 旋钮；放行与否只取决于这份源码。
 
 # ── prefill GEMM（S99/S100a，当前最大收益项）────────────────────────────────
 # S99：per-channel int8 权重 + in-op fp8 staging；8k −16.9%，32k −19.4%。

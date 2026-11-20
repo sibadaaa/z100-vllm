@@ -319,6 +319,7 @@ def _hip_inner_layout_mismatch(
     block_table: torch.Tensor,
     seqused_k: torch.Tensor,
     cu_seqlens_q: torch.Tensor,
+    kvint8: bool = False,
 ) -> str | None:
     """First layout/stride/type condition that keeps a dispatch off the HIP path.
 
@@ -329,21 +330,41 @@ def _hip_inner_layout_mismatch(
     intended workload changes but a refactor easily can. Evaluated off the hot
     path, only when the gate already returned False with the env on.
 
+    Args:
+        kvint8: report the int8-KV gate instead of the fp16 one (S106). Both
+            siblings receive the same (blk, slot, nkv, hs) cache view, but the
+            int8 cache packs a per-(token, head) fp32 scale into the padded
+            content dim, so its kernel resolves nkv from dim 2 and the token
+            stride from dim 1 rather than demanding `stride(2) == head_size`.
+
     Returns:
         The name of the first failing condition, or None when they all hold.
 
     """
-    checks = (
+    checks = [
         ("q_stride2", q.stride(2) == 1),
         ("q_stride1", q.stride(1) == head_size),
         ("k_stride3", k.stride(3) == 1),
         ("v_stride3", v.stride(3) == 1),
-        ("k_head_stride", num_kv_heads == 1 or k.stride(2) == head_size),
-        ("v_head_stride", num_kv_heads == 1 or v.stride(2) == head_size),
+    ]
+    if kvint8:
+        # the int8 kernel's host sniff (`slot_dim2`) needs the slot axis on
+        # dim 1 and the kv-head axis on dim 2 to resolve the cache correctly
+        checks += [
+            ("slot_axis", k.size(1) >= 16 and v.size(1) == k.size(1)),
+            ("head_axis", k.size(2) == num_kv_heads and v.size(2) == k.size(2)),
+        ]
+    else:
+        checks += [
+            ("k_head_stride", num_kv_heads == 1 or k.stride(2) == head_size),
+            ("v_head_stride", num_kv_heads == 1 or v.stride(2) == head_size),
+        ]
+    align = 4 if kvint8 else 8
+    checks += [
         ("k_token_stride_min", k.stride(1) >= head_size),
-        ("k_token_stride_align8", k.stride(1) % 8 == 0),
+        ("k_token_stride_align8", k.stride(1) % align == 0),
         ("v_token_stride_eq_k", v.stride(1) == k.stride(1)),
-        ("k_page_stride_align8", k.stride(0) % 8 == 0),
+        ("k_page_stride_align8", k.stride(0) % align == 0),
         ("v_page_stride_eq_k", v.stride(0) == k.stride(0)),
         ("block_table_int32", block_table.dtype == torch.int32),
         ("seqused_k_int32", seqused_k.dtype == torch.int32),
@@ -352,7 +373,7 @@ def _hip_inner_layout_mismatch(
          segm_output.dtype in (torch.float32, torch.float16)),
         ("segm_output_stride3", segm_output.stride(3) == 1),
         ("segm_output_stride2", segm_output.stride(2) == head_size),
-    )
+    ]
     for name, ok in checks:
         if not ok:
             return name
@@ -2272,10 +2293,12 @@ def unified_attention(
         if _prefill_hip_inner_env():
             # The env asked for the HIP kernel but the gate refused it. Layout
             # misses are never intended, so surface them once instead of
-            # silently paying the ~2x Triton kernel (H1, S62).
+            # silently paying the ~2x Triton kernel (H1, S62). S106: report
+            # against the sibling gate that could have run here.
             _mismatch = _hip_inner_layout_mismatch(
                 q, k, v, num_kv_heads, head_size, segm_output,
-                block_table, seqused_k, cu_seqlens_q
+                block_table, seqused_k, cu_seqlens_q,
+                kvint8=use_per_token_head_scales,
             )
             if _mismatch is not None:
                 logger.info_once(
@@ -2515,8 +2538,21 @@ def unified_attention(
             and BLOCK_M == 16
             and BLOCK_Q == 2
             and num_queries_per_kv == 6
-            and (num_kv_heads == 1 or k.stride(2) == head_size)
-            and (num_kv_heads == 1 or v.stride(2) == head_size)
+            # S106: an int8_per_token_head cache reaches this dispatch as the
+            # backend's (blk, slot, nkv, hs+pad) view (triton_attn.py::
+            # _pth_key_value_caches transposes the cache head/slot axes), so
+            # dim 2 is the head axis and stride(2) is the PAGE-sized head
+            # stride -- never head_size. The old `stride(2) == head_size`
+            # tests only held for the fp16 (blk, slot, nkv, hs) form and kept
+            # every TP2 (nkv=2) int8 decode on the Triton 3D path. The kernel's
+            # host sniff (attnd_inner_kvint8.hip `slot_dim2`) resolves this
+            # same view as nkv=size(2), token_stride=stride(1),
+            # head_stride=stride(2), block_size=size(1) whenever dim 1 is the
+            # large (>=16, gated below) slot axis; the stride/alignment
+            # conditions that make that addressing safe live in
+            # _kvint8_inner_gate.
+            and k.size(1) == block_size
+            and v.size(1) == block_size
             and softmax_segm_output.stride(3) == 1
             and not is_batch_invariant
             and _kvint8_inner_gate(
@@ -2657,10 +2693,13 @@ def unified_attention(
             )
             return
         if _decode_hip_inner_env() and gfx906_sched:
-            # See the prefill-side note above (H1, S62).
+            # See the prefill-side note above (H1, S62). S106: the int8-KV
+            # dispatch above owns the int8 cache view; report against the gate
+            # that actually ran so the diagnostic stays meaningful.
             _mismatch = _hip_inner_layout_mismatch(
                 q, k, v, num_kv_heads, head_size, softmax_segm_output,
-                block_table, seqused_k, cu_seqlens_q
+                block_table, seqused_k, cu_seqlens_q,
+                kvint8=use_per_token_head_scales,
             )
             if _mismatch is not None:
                 logger.info_once(

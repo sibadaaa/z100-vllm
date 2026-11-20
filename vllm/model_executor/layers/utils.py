@@ -448,6 +448,11 @@ _GFX906_FP16_STREAM_GEMV = (
     hasattr(torch.ops, "_rocm_C")
     and hasattr(torch.ops._rocm_C, "fp16_gemv_stream_m1")
 )
+# S103 WP-D: the 1..8 token sibling (one weight pass for the whole step).
+_GFX906_FP16_STREAM_GEMV_MN = (
+    hasattr(torch.ops, "_rocm_C")
+    and hasattr(torch.ops._rocm_C, "fp16_gemv_stream_mn")
+)
 # On gfx11 a weight row stride that is a multiple of 2048 B makes the multi-row global
 # loads of a GEMM collide on the L2/MALL channel hash. Offsetting the stride by one
 # 128 B cache line dodges the collision and keeps each row cache-line aligned.
@@ -504,6 +509,26 @@ def _gfx906_gemv_threads(n_out: int) -> int:
     if n_out <= _GFX906_GEMV_NARROW_MAX_N:
         return _GFX906_GEMV_THREADS_NARROW
     return _GFX906_GEMV_THREADS
+
+
+def _gfx906_mn_arm_ok(n_tokens: int, n_out: int, k: int, dtype: torch.dtype) -> bool:
+    """Whether the S103 strict single-pass head kernel takes this shape.
+
+    The wide-N cells above stop at M = 2 because the *old* emulated GEMV loses
+    there.  ``fp16_gemv_stream_mn`` does not: it reads the head's weight exactly
+    once for every token of the step (measured 0.47/0.55/0.87 ms at M = 2/4/8 on
+    the 34816x5120 TP=2 head = 762/648/410 GB/s, vs 2.6 ms for rocBLAS and
+    ~3.5 ms for the old double-pass route), so the wide-N cap no longer applies
+    while that arm is on.
+    """
+    return (
+        _GFX906_FP16_STREAM_GEMV_MN
+        and envs.VLLM_DCU_FP16_GEMV_MN
+        and dtype == torch.float16
+        and 2 <= n_tokens <= 8
+        and n_out >= 2048
+        and k % 128 == 0
+    )
 
 
 def _gfx906_gemv_shape_ok(n_tokens: int, n_out: int, dtype: torch.dtype) -> bool:
@@ -630,6 +655,18 @@ def _register_gfx906_dense_gemv() -> None:
             and weight.shape[1] % 128 == 0
         ):
             return torch.ops._rocm_C.fp16_gemv_stream_m1(x, weight, bias, 256)
+        # S103 WP-D: M = 2..8 in the same streaming geometry, one weight pass
+        # for the whole step.  M = 1 stays on the kernel above (it is already
+        # at ~793 GB/s); anything outside the shape gate keeps the dot2 route.
+        if (
+            _GFX906_FP16_STREAM_GEMV_MN
+            and envs.VLLM_DCU_FP16_GEMV_MN
+            and 2 <= x.shape[0] <= 8
+            and x.dtype == torch.float16
+            and weight.shape[0] >= 2048
+            and weight.shape[1] % 128 == 0
+        ):
+            return torch.ops._rocm_C.fp16_gemv_stream_mn(x, weight, bias, 256)
         return torch.ops._rocm_C.bf16_emu_gemv(
             x,
             weight,
@@ -729,7 +766,10 @@ def rocm_unquantized_gemm_impl(
         and x.dtype in (torch.float16, torch.bfloat16)
         and k >= 2
         and k % 2 == 0
-        and _gfx906_gemv_shape_ok(n_tokens=n, n_out=m, dtype=x.dtype)
+        and (
+            _gfx906_gemv_shape_ok(n_tokens=n, n_out=m, dtype=x.dtype)
+            or _gfx906_mn_arm_ok(n_tokens=n, n_out=m, k=k, dtype=x.dtype)
+        )
         and x_view.is_contiguous()
         and weight.is_contiguous()
     ):

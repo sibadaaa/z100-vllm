@@ -27,11 +27,14 @@ MAXLEN="${MAXLEN:-262144}"
 # S24 L5：MBT 8192（生产）。4096 可省激活 workspace 但 TTFT 略差。
 MBT="${MBT:-8192}"
 UTIL="${UTIL:-0.85}"
-DEVICES="${DEVICES:-0,1,2,3}"
+# S101：TP 可配。DEVICES 缺省跟着 TP 走（TP=2 -> 0,1），避免 4 张卡都可见却只用 2 张。
+TP="${TP:-4}"
+DEVICES="${DEVICES:-$(seq -s, 0 $((TP - 1)))}"
 ITER_DETAILS="${ITER_DETAILS:-0}"   # 1 = --enable-logging-iteration-details（日志量变大）
 
-# S55 WP4（2026-11-05 采纳）：FULL decode graph + MTP k=2。capture 尺寸跟着
-# verify 行数走（1+2 draft -> 2/3/6/12），prefill 保持 eager。
+# S55 WP4（2026-11-05 采纳）：FULL decode graph。capture 尺寸跟着 verify 行数
+# 走；生产自 S102 起由 serve_deploy.sh 覆盖为 MTP k=3 + [1,2,4,8]。
+# 这里的 [2,3,6,12] 只是 k=2 的回退默认值。
 if [ "${EAGER:-0}" = "1" ]; then
   COMPILE_ARGS=(--enforce-eager)
 else
@@ -155,9 +158,12 @@ KV_ARGS=()
 
 # S34/S46：原生 MTP k=2（目标 checkpoint 自带 mtp.* 权重）。SPEC_SET 优先，
 # SPEC_OFF=1 关闭，否则 k=2 默认。
+# 注意：S102 起 serve_deploy.sh 总会给 SPEC_SET 一个默认值，所以 SPEC_OFF 必须
+# 能压过它；否则 drop-in/单次 A/B 的 M=1 回滚路径会静默失效（别加回
+# `&& -z "${SPEC_SET:-}"`）。
 _SPEC_DEFAULT='{"method":"mtp","num_speculative_tokens":2}'
 SPEC="${SPEC_SET:-${SPEC:-${_SPEC_DEFAULT}}}"
-if [ "${SPEC_OFF:-0}" = "1" ] && [ -z "${SPEC_SET:-}" ]; then
+if [ "${SPEC_OFF:-0}" = "1" ]; then
   SPEC=""
   echo "[host-serve] SPEC_OFF=1 -> no --speculative-config (MTP disabled)"
 fi
@@ -168,8 +174,11 @@ SPEC_ARGS=()
 # 所以 match unit 取能整除它的最小值 16，retention 取 1616。
 PREFIX_ARGS=()
 if [ "${S59_PREFIX_CACHE:-1}" = "1" ]; then
+  # retention 必须整除 scheduler_block_size。MTP k=2 时它是 1616；关掉 MTP
+  # （M=1 路径）后变成 1584，因此做成可覆盖，默认值保持与 MTP 生产一致。
   PREFIX_ARGS=(--prefix-match-unit 16 --enable-mamba-shared-prefix-checkpoint \
-               --prefix-cache-retention-interval 1616)
+               --prefix-cache-retention-interval \
+               "${PREFIX_RETENTION_INTERVAL:-1616}")
 fi
 
 # 默认 chat template kwargs：可被 host wrapper 覆盖（如关思考）。
@@ -178,7 +187,7 @@ CHAT_TEMPLATE_KWARGS="${CHAT_TEMPLATE_KWARGS:-${_DEFAULT_CHAT_TEMPLATE_KWARGS}}"
 
 echo "[host-serve] date=$(date -Is) host=$(hostname) user=$(id -un)"
 echo "[host-serve] dcu=$(cat "${DTK_ROOT}/.dtk_version" 2>/dev/null | head -1) python=${PY}"
-echo "[host-serve] model=${MODEL} tp=4 maxlen=${MAXLEN} mbt=${MBT} util=${UTIL} port=${PORT} iter_details=${ITER_DETAILS}"
+echo "[host-serve] model=${MODEL} tp=${TP} devices=${DEVICES} maxlen=${MAXLEN} mbt=${MBT} util=${UTIL} port=${PORT} iter_details=${ITER_DETAILS}"
 echo "[host-serve] compile=${COMPILE_ARGS[*]}"
 echo "[host-serve] spec=${SPEC}"
 echo "[host-serve] chat_template_kwargs=${CHAT_TEMPLATE_KWARGS}"
@@ -189,7 +198,7 @@ mkdir -p "${VLLM_CACHE_ROOT}" 2>/dev/null || true
 CMD=(
   "${PY}" -c 'import torch; from vllm.entrypoints.cli.main import main; main()' serve
   "${MODEL}"
-  --dtype float16 --tensor-parallel-size 4
+  --dtype float16 --tensor-parallel-size "${TP}"
   --gpu-memory-utilization "${UTIL}"
   --skip-mm-profiling --enable-prefix-caching --mamba-cache-mode align
   --max-model-len "${MAXLEN}" --max-num-batched-tokens "${MBT}"
@@ -201,7 +210,8 @@ CMD=(
   "${PREFIX_ARGS[@]}"
   "${SPEC_ARGS[@]}"
   "${COMPILE_ARGS[@]}"
-  --profiler-config '{"profiler":"torch","torch_profiler_dir":"/mnt/game/s30c-prof","torch_profiler_with_stack":false}'
+  # S104: profiler left off for the decode measurement (it distorts timing and
+  # its warmup capture has been faulting); restore the flag for a profile run.
   --enable-auto-tool-choice --tool-call-parser qwen3_xml --reasoning-parser qwen3
   --enable-prompt-tokens-details
   --override-generation-config '{"temperature":0.7,"repetition_penalty":1.05}'

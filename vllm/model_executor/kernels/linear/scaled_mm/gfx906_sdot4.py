@@ -83,12 +83,53 @@ _GEMV_MAX_M = envs.VLLM_DCU_INT8_GEMV_MAX_M
 # GEMV threads per block: tuned value from the source project (power of two).
 _GEMV_THREADS = 64
 
+# S105 WP-B3: whole-row activation decode arm.  The activation rows are staged
+# in LDS once per CTA (MS*K int8 bytes) and each CTA owns `rows` output rows of
+# W, so A stops being re-read from L2 for every output row (the plain GEMV's
+# M=4 cost).  Off by default; the LDS gate is MS*K <= 56 KiB, which is what
+# makes K=5120/M=4 fit three blocks per CU (S104's fp16 arm fit one).
+_GEMV_WHOLEA = (
+    os.environ.get("VLLM_DCU_INT8_WHOLEA", "0").strip().lower()
+    in ("1", "true", "on")
+)
+_GEMV_WHOLEA_NT = int(os.environ.get("VLLM_DCU_INT8_WHOLEA_NT", "256"))
+_GEMV_WHOLEA_ROWS = int(os.environ.get("VLLM_DCU_INT8_WHOLEA_ROWS", "0"))
+_GEMV_WHOLEA_MAX_KIB = int(os.environ.get("VLLM_DCU_INT8_WHOLEA_MAX_KIB", "56"))
+_GEMV_WHOLEA_AVAILABLE = hasattr(
+    torch.ops._rocm_C, "w8a8_sdot4_gemv_wholea"
+)
+
+
+def _wholea_ok(x_q: torch.Tensor, w: torch.Tensor) -> bool:
+    """Shape/LDS gate of the S105 whole-row decode arm (opaque body only)."""
+    if not (_GEMV_WHOLEA and _GEMV_WHOLEA_AVAILABLE):
+        return False
+    m, k = x_q.shape[0], x_q.shape[1]
+    if m < 2 or m > _GEMV_MAX_M or k % 16 != 0:
+        return False
+    ms = 2 if m <= 2 else (4 if m <= 4 else 8)
+    return ms * k <= _GEMV_WHOLEA_MAX_KIB * 1024
+
 
 def ops_available() -> bool:
     return hasattr(torch.ops._rocm_C, "w8a8_sdot4_gemm") and hasattr(
         torch.ops._rocm_C, "w8a8_sdot4_gemv"
     )
 
+
+# S110: W8A16-int8 decode arm.  When enabled (and the loaded extension carries
+# the S110 op), the decode path keeps the *activation* in fp16 -- exactly the
+# contract the production W8A16 route runs -- and only the weight stays int8,
+# dequantized to fp16 inside the kernel and accumulated with `v_dot2_f32_f16`.
+# The weight layout is unchanged ([N, K] int8 + per-channel `w_s`), so this is
+# a storage-neutral datapath swap, not a new checkpoint format.  Off by
+# default: enabling it changes the accumulation order (per-channel fold vs the
+# fp8 block-128 fold), which is gated by the S110 numeric + acceptance gates.
+_W8A16I = os.environ.get("VLLM_DCU_W8A16_INT8", "0").strip().lower() in (
+    "1", "true", "on")
+_W8A16I_NT = int(os.environ.get("VLLM_DCU_W8A16_INT8_NT", "512"))
+_W8A16I_ROWS = int(os.environ.get("VLLM_DCU_W8A16_INT8_ROWS", "8"))
+_W8A16I_AVAILABLE = hasattr(torch.ops._rocm_C, "w8a16_sdot4i_gemv_wholea")
 
 _SDOT4_MM_OP = "vllm::w8a8_sdot4_mm"
 
@@ -132,6 +173,11 @@ def _register_sdot4_mm() -> None:
                 out_dtype=out_dtype,
                 bias=bias,
             )
+        if _wholea_ok(x_q, w):
+            return torch.ops._rocm_C.w8a8_sdot4_gemv_wholea(
+                x_q, w, x_s, w_s, bias, out_dtype,
+                _GEMV_WHOLEA_NT, _GEMV_WHOLEA_ROWS,
+            )
         if x_q.shape[0] <= _GEMV_MAX_M:
             return torch.ops._rocm_C.w8a8_sdot4_gemv(
                 x_q, w, x_s, w_s, bias, out_dtype, _GEMV_THREADS
@@ -154,6 +200,50 @@ def _register_sdot4_mm() -> None:
 
 if ops_available():
     _register_sdot4_mm()
+
+
+def _register_w8a16i_mm() -> None:
+    """Opaque wrapper for the S110 W8A16-int8 decode op (see S11k).
+
+    Same reason as ``w8a8_sdot4_mm``: a raw ``TORCH_LIBRARY`` op makes Dynamo
+    pin the symbolic token dimension at the call site, which aborts vLLM's
+    compile.  The runtime-M branch stays inside the body.
+    """
+    if hasattr(torch.ops.vllm, "w8a16_sdot4i_mm"):
+        return
+
+    @torch.library.custom_op("vllm::w8a16_sdot4i_mm", mutates_args=())
+    def w8a16_sdot4i_mm(
+        a16: torch.Tensor,
+        w: torch.Tensor,
+        w_s: torch.Tensor,
+        bias: torch.Tensor | None,
+        out_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        if a16.shape[0] <= 8:
+            return torch.ops._rocm_C.w8a16_sdot4i_gemv_wholea(
+                a16, w, w_s, bias, out_dtype, _W8A16I_NT, _W8A16I_ROWS
+            )
+        # M > 8 (prefill) keeps the int8 tiled path; the caller never routes
+        # prefill here, this is only a safety net.
+        x_q, x_s, _ = ops.scaled_int8_quant(a16, None, None, symmetric=True)
+        return torch.ops._rocm_C.w8a8_sdot4_gemm(
+            x_q, w, x_s.reshape(-1), w_s, bias, out_dtype, 0
+        )
+
+    @w8a16_sdot4i_mm.register_fake
+    def _(
+        a16: torch.Tensor,
+        w: torch.Tensor,
+        w_s: torch.Tensor,
+        bias: torch.Tensor | None,
+        out_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        return a16.new_empty((a16.shape[0], w.shape[0]), dtype=out_dtype)
+
+
+if _W8A16I and _W8A16I_AVAILABLE:
+    _register_w8a16i_mm()
 
 
 class Gfx906Sdot4Int8ScaledMMLinearKernel(Int8ScaledMMLinearKernel):
@@ -293,6 +383,18 @@ class Gfx906Sdot4Int8ScaledMMLinearKernel(Int8ScaledMMLinearKernel):
             return self._triton_fallback(
                 x_q, x_s.reshape(-1), w, w_s, bias, x.dtype
             ).view(out_shape)
+
+        if (
+            _W8A16I
+            and _W8A16I_AVAILABLE
+            and x_2d.shape[0] <= 8
+            and hasattr(torch.ops.vllm, "w8a16_sdot4i_mm")
+        ):
+            # S110 arm: fp16 activation, int8 weight dequantized in-kernel.
+            out = torch.ops.vllm.w8a16_sdot4i_mm(
+                x_2d.to(torch.float16).contiguous(), w, w_s, bias, x.dtype
+            )
+            return out.view(out_shape)
 
         x_q, x_s, _ = ops.scaled_int8_quant(
             x_2d.contiguous(), a_scale, None, symmetric=True
