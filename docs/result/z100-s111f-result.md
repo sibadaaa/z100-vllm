@@ -231,3 +231,9 @@ int8 54.11/54.12/54.12（离散 ≤0.1%）；trace 按引擎自己的
    拆解才有结论。
 3. **长 ctx 的 F 必须另测**：p512g64 的 attention 只有 0.38 ms，131k 下
    attention 是另一个量级，本表不可外推。
+
+> **后续（2026-11-20 建模更新）**：上述第 1 条（dispatch 内移）已升级为
+> S112 施工图的第一优先级 WP-A，并合并 kbw 内核设计（双缓冲+slice2048，
+> `runs/k-opt-20261120/kbw.py`）、动态 k 表（kdyn.py）与 TP4 锚定
+> （`docs/design/z100/s112-w8a16i-revival-kboundary/s112-construction.md`）。
+> 本刀 §2.4 的 guard 特化机理是 S112 WP-A 的直接依据。

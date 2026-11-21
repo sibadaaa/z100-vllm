@@ -610,12 +610,12 @@ __global__ void w8a16i_gemv_slice_kernel(
     }                                                                        \
     __syncthreads();                                                         \
     const int totc_ = sl_el_ >> 4;   /* W chunks in this slice */            \
+    const int s2_ = (REFILL);                                               \
     _Pragma("unroll")                                                        \
     for (int rr = 0; rr < RW; ++rr) {                                        \
       const int row = n0 + warp + rr * nwarp;                                \
       const uint4 wq = pf[B][rr];                                            \
-      const int s2_ = (REFILL);                                              \
-      VLLM_W8A16IS_WLOAD(pf[B], (s2_ >> 4) + lane);                                 \
+      VLLM_W8A16IS_WLOAD(pf[B], (s2_ >> 4) + lane);                          \
       if (row < N && lane < totc_) {                                         \
         uint32_t p[8];                                                       \
         VLLM_W8A16IS_DEQ(wq.x, (p + 0));                                     \
@@ -681,10 +681,226 @@ __global__ void w8a16i_gemv_slice_kernel(
   }
 }
 
-// MS slot for a runtime M (1/2 -> 2 rows, 3/4 -> 4, 5..8 -> 8; M == 1 keeps 1
-// so the single-token step does not pay for dead accumulator rows).
+// ---------------------------------------------------------------------------
+// S112 WP-B: double-buffered A staging, two-slot sA.
+// ---------------------------------------------------------------------------
+// The single-buffer arm above serializes A staging with W consumption: stage
+// (i+1) cannot start until consume(i) has released the one sA buffer, and the
+// A-stage segment grows linearly with MS (kbw priced it at 7 us/M; S112 WP-B
+// measured that overlapping it changes M=3/4 by <0.5%, so the stage is not the
+// M-cost -- see docs/result/z100-s112-result.md §4.4).  This arm stages A one
+// slice ahead into the *other* half of a two-slot
+// LDS buffer: the global loads of slice i+1 are issued before consume(i), the
+// register -> LDS store happens after it, and one barrier per slice publishes
+// the store.  W keeps the same 1024-element (two-chunk) ring, and the MAC order
+// per chunk is untouched, so the output must be bit-identical to the
+// single-buffer arm (WP-B hard gate, stronger than rel_err).
+//
+// SLICE (fp16 elements per A stage) is a template parameter: 2048 halves the
+// barrier rate at 2*MS*4 KiB of dynamic LDS (32 KiB at MS=4, inside the S104
+// 56 KiB gate); MS=8 keeps 1024 so the two slots stay in the gate as well.
+//
+// Each chunk copies its W ring slot into registers, refills that slot, and only
+// then consumes the copy, so pf[slot] is read before it is overwritten for every
+// RW.  (In the single-buffer arm the refill sits inside the per-row loop and
+// clobbers pf[slot][rr>0] before it is consumed -- rows/nwarp > 1 was
+// numerically wrong there; rows=8 in the S110/S112 units is rw=1, which is why
+// the shipped numbers were unaffected.  That arm is kept for RW == 1 only.)
+template <int RW, int MS, int SLICE, int NT, typename T>
+__global__ void w8a16i_gemv_slice2_kernel(
+    const __half* __restrict__ a,   // [M, K] fp16, 16 B aligned
+    const int8_t* __restrict__ w,   // [N, K] int8, K-contiguous
+    const float* __restrict__ w_s,  // [N] | [1]
+    const T* __restrict__ bias,     // [N] | null
+    T* __restrict__ out,            // [M, N]
+    const int M, const int N, const int K, const int rows,
+    const int w_s_stride) {
+  constexpr int kCP = SLICE / 1024;    // 1024-element W chunks per slice
+  constexpr int kA = SLICE / 8;        // A uint4 per row per slice
+  constexpr int kTotal = MS * kA;      // A uint4 per slice
+  constexpr int kAN = (kTotal + NT - 1) / NT;
+
+  extern __shared__ __align__(16) uint4 sA2[];  // [2][MS][kA]
+  const int t = threadIdx.x;
+  const int lane = t & 63;
+  const int warp = t >> 6;
+  const int nwarp = NT >> 6;
+
+  const int kv = K >> 4;   // W uint4 per row
+  const int kv8 = K >> 3;  // A uint4 per row
+  const uint4* __restrict__ wv = reinterpret_cast<const uint4*>(w);
+  const uint4* __restrict__ av = reinterpret_cast<const uint4*>(a);
+  const int n0 = blockIdx.x * rows;
+
+  float acc[RW][MS];
+#pragma unroll
+  for (int rr = 0; rr < RW; ++rr)
+#pragma unroll
+    for (int m = 0; m < MS; ++m) acc[rr][m] = 0.0f;
+
+  uint4 pf[2][RW];   // W chunks two slots ahead of the one being consumed
+  uint4 areg[kAN];   // A slice s+1 in flight while slice s is consumed
+
+#define VLLM_W8A16I2_WLOAD(DST, JJ)                                           \
+  do {                                                                       \
+    const int jj_ = (JJ);                                                    \
+    _Pragma("unroll")                                                        \
+    for (int rr = 0; rr < RW; ++rr) {                                        \
+      const int row_ = n0 + warp + rr * nwarp;                               \
+      (DST)[rr] = (jj_ >= 0 && jj_ < kv && row_ < N)                         \
+                      ? wv[(int64_t)row_ * kv + jj_]                         \
+                      : make_uint4(0u, 0u, 0u, 0u);                          \
+    }                                                                        \
+  } while (0)
+
+#define VLLM_W8A16I2_DEQ(DW, PAIR)                                            \
+  do {                                                                       \
+    const uint32_t dw_ = (DW);                                               \
+    const int32_t s0_ = (int32_t)(int8_t)(dw_ & 0xFFu);                      \
+    const int32_t s1_ = (int32_t)(int8_t)((dw_ >> 8) & 0xFFu);               \
+    const int32_t s2_ = (int32_t)(int8_t)((dw_ >> 16) & 0xFFu);              \
+    const int32_t s3_ = (int32_t)(int8_t)(dw_ >> 24);                        \
+    auto h0_ = __builtin_amdgcn_cvt_pkrtz((float)s0_, (float)s1_);           \
+    auto h1_ = __builtin_amdgcn_cvt_pkrtz((float)s2_, (float)s3_);           \
+    *reinterpret_cast<decltype(h0_)*>(&(PAIR)[0]) = h0_;                     \
+    *reinterpret_cast<decltype(h1_)*>(&(PAIR)[1]) = h1_;                     \
+  } while (0)
+
+// Global loads of one A slice into registers (no LDS write yet).
+#define VLLM_W8A16I2_AREAD(AREG, S0)                                          \
+  do {                                                                       \
+    const int s0_ = (S0);                                                    \
+    const int sl_el_ = min(SLICE, K - s0_);                                  \
+    const int su4_ = sl_el_ >> 3;                                            \
+    _Pragma("unroll")                                                        \
+    for (int u = 0; u < kAN; ++u) {                                          \
+      const int i_ = t + u * NT;                                             \
+      const int m_ = i_ / kA;                                                \
+      const int v_ = i_ - m_ * kA;                                           \
+      uint4 g_ = make_uint4(0u, 0u, 0u, 0u);                                 \
+      if (i_ < kTotal && m_ < M && v_ < su4_)                                \
+        g_ = av[(int64_t)m_ * kv8 + (s0_ >> 3) + v_];                        \
+      (AREG)[u] = g_;                                                        \
+    }                                                                        \
+  } while (0)
+
+// Publish those registers into LDS slot B.
+#define VLLM_W8A16I2_ASTORE(B, AREG)                                          \
+  do {                                                                       \
+    _Pragma("unroll")                                                        \
+    for (int u = 0; u < kAN; ++u) {                                          \
+      const int i_ = t + u * NT;                                             \
+      if (i_ < kTotal) sA2[(B) * kTotal + i_] = (AREG)[u];                    \
+    }                                                                        \
+  } while (0)
+
+// Consume one slice out of LDS slot B; the second argument is the slice start
+// whose W chunks the ring is refilled from (two chunks ahead of this one).
+#define VLLM_W8A16I2_BODY(S0, B, P)                                           \
+  do {                                                                       \
+    const int s0_ = (S0);                                                    \
+    const int sl_el_ = min(SLICE, K - s0_);                                  \
+    const int totc_ = sl_el_ >> 4;   /* W chunks in this slice */            \
+    _Pragma("unroll")                                                        \
+    for (int c = 0; c < kCP; ++c) {                                          \
+      uint4 wq_[RW];                                                         \
+      _Pragma("unroll")                                                      \
+      for (int rr = 0; rr < RW; ++rr)                                        \
+        wq_[rr] = pf[((P) + c) & 1][rr];                                     \
+      VLLM_W8A16I2_WLOAD(pf[((P) + c) & 1],                                  \
+                         (s0_ >> 4) + (c + 2) * 64 + lane);                  \
+      _Pragma("unroll")                                                      \
+      for (int rr = 0; rr < RW; ++rr) {                                      \
+        const int row = n0 + warp + rr * nwarp;                              \
+        const int ch_ = c * 64 + lane;                                       \
+        if (row < N && ch_ < totc_) {                                        \
+          const uint4 wq = wq_[rr];                                          \
+          uint32_t p[8];                                                     \
+          VLLM_W8A16I2_DEQ(wq.x, (p + 0));                                   \
+          VLLM_W8A16I2_DEQ(wq.y, (p + 2));                                   \
+          VLLM_W8A16I2_DEQ(wq.z, (p + 4));                                   \
+          VLLM_W8A16I2_DEQ(wq.w, (p + 6));                                   \
+          _Pragma("unroll")                                                  \
+          for (int m = 0; m < MS; ++m) {                                     \
+            if (m < M) {                                                     \
+              const uint4* __restrict__ ap =                                 \
+                  sA2 + (B) * kTotal + m * kA + 2 * ch_;                      \
+              const uint4 xa = ap[0], xb = ap[1];                            \
+              float l_ = 0.0f;                                               \
+              l_ = vllm::gfx906_emu::dot2(p[0], xa.x, l_);                   \
+              l_ = vllm::gfx906_emu::dot2(p[1], xa.y, l_);                   \
+              l_ = vllm::gfx906_emu::dot2(p[2], xa.z, l_);                   \
+              l_ = vllm::gfx906_emu::dot2(p[3], xa.w, l_);                   \
+              l_ = vllm::gfx906_emu::dot2(p[4], xb.x, l_);                   \
+              l_ = vllm::gfx906_emu::dot2(p[5], xb.y, l_);                   \
+              l_ = vllm::gfx906_emu::dot2(p[6], xb.z, l_);                   \
+              l_ = vllm::gfx906_emu::dot2(p[7], xb.w, l_);                   \
+              acc[rr][m] += l_;                                              \
+            }                                                                \
+          }                                                                  \
+        }                                                                    \
+      }                                                                      \
+    }                                                                        \
+  } while (0)
+
+// One slice: issue the next A stage, consume this one, publish the stage.
+#define VLLM_W8A16I2_SLICE(S0, B, P, S1)                                      \
+  do {                                                                       \
+    if ((S1) < K) VLLM_W8A16I2_AREAD(areg, (S1));                            \
+    VLLM_W8A16I2_BODY((S0), (B), (P));                                       \
+    if ((S1) < K) VLLM_W8A16I2_ASTORE((B) ^ 1, areg);                        \
+    __syncthreads();                                                         \
+  } while (0)
+
+  VLLM_W8A16I2_AREAD(areg, 0);
+  VLLM_W8A16I2_ASTORE(0, areg);
+  VLLM_W8A16I2_WLOAD(pf[0], lane);
+  VLLM_W8A16I2_WLOAD(pf[1], 64 + lane);
+  __syncthreads();
+  int s0 = 0;
+  for (; s0 + 2 * SLICE <= K; s0 += 2 * SLICE) {
+    VLLM_W8A16I2_SLICE(s0, 0, 0, s0 + SLICE);
+    VLLM_W8A16I2_SLICE(s0 + SLICE, 1, kCP & 1, s0 + 2 * SLICE);
+  }
+  if (s0 < K) {
+    VLLM_W8A16I2_SLICE(s0, 0, 0, s0 + SLICE);
+    s0 += SLICE;
+    if (s0 < K) VLLM_W8A16I2_SLICE(s0, 1, kCP & 1, s0 + 2 * SLICE);
+  }
+#undef VLLM_W8A16I2_SLICE
+#undef VLLM_W8A16I2_BODY
+#undef VLLM_W8A16I2_ASTORE
+#undef VLLM_W8A16I2_AREAD
+#undef VLLM_W8A16I2_DEQ
+#undef VLLM_W8A16I2_WLOAD
+
+#pragma unroll
+  for (int rr = 0; rr < RW; ++rr) {
+    const int row = n0 + warp + rr * nwarp;
+    if (row >= N) continue;
+    const float ws = w_s[row * w_s_stride];
+#pragma unroll
+    for (int m = 0; m < MS; ++m) {
+      if (m < M) {
+        float v = acc[rr][m];
+#pragma unroll
+        for (int off = 32; off > 0; off >>= 1) v += __shfl_down(v, off);
+        if (lane == 0) {
+          T o = static_cast<T>(v * ws);
+          if (bias != nullptr) o += static_cast<T>(bias[row]);
+          out[(int64_t)m * N + row] = o;
+        }
+      }
+    }
+  }
+}
+// MS slot for a runtime M (1/2 -> 2 rows, 3 -> 3, 4 -> 4, 5..8 -> 8; M == 1
+// keeps 1 so the single-token step does not pay for dead accumulator rows).
+// S112 WP-B step b: M=3 used the MS=4 template, which still stages and reads a
+// fourth row's worth of A (the `m < M` guard only skips its dot2, not the
+// stage), so k=2's verify shape paid 33% dead A traffic.  MS=3 is exact.
 inline int w8a16i_ms_for(int M) {
-  return M <= 1 ? 1 : (M <= 2 ? 2 : (M <= 4 ? 4 : 8));
+  return M <= 1 ? 1 : (M <= 2 ? 2 : (M == 3 ? 3 : (M <= 4 ? 4 : 8)));
 }
 
 // LDS budget for the staged-A arm: the S104/S105 56 KiB gate, overridable for
@@ -721,6 +937,42 @@ void launch_gemv_w8a16i(int M, int N, int K, int rows, int nt, int w_s_stride,
     return (v >= 0 && v <= 2) ? v : 2;
   }();
   const size_t slice_smem = (size_t)ms * 1024 * sizeof(__half);
+  // S112 WP-B: two-slot (double-buffered) A staging.  BUF=2 selects it, SLICE
+  // sets its A-stage granularity (0 = auto: 2048 where two MS*SLICE*2 slots fit
+  // the S104 56 KiB gate, else 1024).  A/B knobs while the WP-B gates run.
+  static const int buf2 = []() {
+    const char* e = std::getenv("VLLM_DCU_W8A16_INT8_BUF");
+    if (e == nullptr) return 0;   // auto
+    const int v = std::atoi(e);
+    return (v == 1 || v == 2) ? v : 0;
+  }();
+  static const int slice_env = []() {
+    const char* e = std::getenv("VLLM_DCU_W8A16_INT8_SLICE");
+    if (e == nullptr) return 0;
+    const int v = std::atoi(e);
+    return (v == 1024 || v == 2048) ? v : 0;
+  }();
+  int dbl_slice = slice_env != 0
+                      ? slice_env
+                      : ((size_t)2 * ms * 2048 * sizeof(__half) <=
+                                 (size_t)w8a16i_lds_limit()
+                             ? 2048
+                             : 1024);
+  if ((size_t)2 * ms * dbl_slice * sizeof(__half) >
+      (size_t)w8a16i_lds_limit())
+    dbl_slice = 1024;
+  // Auto policy from the WP-B sweep (same-window, rows=8, GB/s shipped ->
+  // chosen arm): M=1 683->708, M=2 645->651 (two-slot wins), M=3 533->534 and
+  // M=4 448->450 (shipped slice kernel, bit-identical code, wins), M=5
+  // 307->341 and M=8 224->242 (two-slot wins again).  So two slots for the
+  // draft shapes (MS <= 2) and the MS=8 template, the shipped single-buffer
+  // slice kernel for MS=3/4.  BUF=1/2 force one arm for A/B; see
+  // runs/s112/wpB_table.json.
+  const bool want_dbl = buf2 == 2 || (buf2 == 0 && (ms <= 2 || ms >= 8));
+  const bool dbl = mode == 2 && want_dbl && nt == 512 &&
+                   (size_t)2 * ms * dbl_slice * sizeof(__half) <=
+                       (size_t)w8a16i_lds_limit();
+  const size_t dbl_smem = (size_t)2 * ms * dbl_slice * sizeof(__half);
 #define VLLM_W8A16I_LAUNCH(RWv, MSv, STAGED)                                 \
   do {                                                                       \
     if (rw == 1)                                                             \
@@ -751,10 +1003,45 @@ void launch_gemv_w8a16i(int M, int N, int K, int rows, int nt, int w_s_stride,
           <<<grid, block, slice_smem, stream>>>(                             \
               a, w, w_s, bias, out, M, N, K, rows, w_s_stride);              \
   } while (0)
+#define VLLM_W8A16I2_LAUNCH(RWv, MSv)                                        \
+  do {                                                                       \
+    if (rw == 1) {                                                         \
+      if (dbl_slice == 2048)                                               \
+        w8a16i_gemv_slice2_kernel<1, MSv, 2048, 512, T>                    \
+            <<<grid, block, dbl_smem, stream>>>(                           \
+                a, w, w_s, bias, out, M, N, K, rows, w_s_stride);          \
+      else                                                                 \
+        w8a16i_gemv_slice2_kernel<1, MSv, 1024, 512, T>                    \
+            <<<grid, block, dbl_smem, stream>>>(                           \
+                a, w, w_s, bias, out, M, N, K, rows, w_s_stride);          \
+    } else if (rw == 2) {                                                  \
+      if (dbl_slice == 2048)                                               \
+        w8a16i_gemv_slice2_kernel<2, MSv, 2048, 512, T>                    \
+            <<<grid, block, dbl_smem, stream>>>(                           \
+                a, w, w_s, bias, out, M, N, K, rows, w_s_stride);          \
+      else                                                                 \
+        w8a16i_gemv_slice2_kernel<2, MSv, 1024, 512, T>                    \
+            <<<grid, block, dbl_smem, stream>>>(                           \
+                a, w, w_s, bias, out, M, N, K, rows, w_s_stride);          \
+    } else {                                                               \
+      if (dbl_slice == 2048)                                               \
+        w8a16i_gemv_slice2_kernel<4, MSv, 2048, 512, T>                    \
+            <<<grid, block, dbl_smem, stream>>>(                           \
+                a, w, w_s, bias, out, M, N, K, rows, w_s_stride);          \
+      else                                                                 \
+        w8a16i_gemv_slice2_kernel<4, MSv, 1024, 512, T>                    \
+            <<<grid, block, dbl_smem, stream>>>(                           \
+                a, w, w_s, bias, out, M, N, K, rows, w_s_stride);          \
+    }                                                                      \
+  } while (0)
 #define VLLM_W8A16I_MS(MSv)                                                  \
   do {                                                                       \
-    if (mode == 2)                                                           \
+    if (dbl)                                                                 \
+      VLLM_W8A16I2_LAUNCH(2, MSv);                                           \
+    else if (mode == 2 && rw == 1)                                           \
       VLLM_W8A16I_SLICE(2, MSv);                                             \
+    else if (mode == 2 && nt == 512)                                         \
+      VLLM_W8A16I2_LAUNCH(2, MSv);                                           \
     else if (stage && mode == 1)                                             \
       VLLM_W8A16I_LAUNCH(2, MSv, true);                                      \
     else                                                                     \
@@ -764,12 +1051,15 @@ void launch_gemv_w8a16i(int M, int N, int K, int rows, int nt, int w_s_stride,
     VLLM_W8A16I_MS(1);
   } else if (ms == 2) {
     VLLM_W8A16I_MS(2);
+  } else if (ms == 3) {
+    VLLM_W8A16I_MS(3);
   } else if (ms == 4) {
     VLLM_W8A16I_MS(4);
   } else {
     VLLM_W8A16I_MS(8);
   }
 #undef VLLM_W8A16I_MS
+#undef VLLM_W8A16I2_LAUNCH
 #undef VLLM_W8A16I_SLICE
 #undef VLLM_W8A16I_LAUNCH
 }
