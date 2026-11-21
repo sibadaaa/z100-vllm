@@ -601,6 +601,23 @@ class CustomAllreduce:
         if self.world_size == 2 or self.fully_connected:
             if self.batch_invariant:
                 return True
+            # S113 WP-3.3: on the DCU build this branch used to return True
+            # for any algorithm. Only the push kernels (oneshot/1stage) read
+            # the activation directly; every pull algorithm goes through the
+            # registered buffer, and the packaging that used to stage into it
+            # was deleted in S33 WP2 while this early return kept selecting
+            # it. Refuse (-> RCCL) unless the algorithm is one we can serve.
+            if dcu_custom_ar_enabled() and _dcu_custom_ar_algo() not in (
+                "oneshot",
+                "1stage",
+            ):
+                logger.warning_once(
+                    "VLLM_DCU_CUSTOM_AR=1 needs VLLM_CUSTOM_ALLREDUCE_ALGO="
+                    "oneshot (or 1stage) for a %d-rank group; keeping the "
+                    "RCCL all-reduce.",
+                    self.world_size,
+                )
+                return False
             # S101 (2026-11-17): push 模式下内核可用区间是注册区按 rank 均分
             # (csrc/custom_all_reduce.hip: chunk_bytes = reg_buffer_sz /
             # world_size)，只按 max_size 过门会把 (max_size/world_size,

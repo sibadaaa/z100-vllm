@@ -505,3 +505,16 @@ class Gfx906Sdot4Int8ScaledMMLinearKernel(Int8ScaledMMLinearKernel):
         # branch (the S111f dead-code mode was a branch decided at import).
         out = torch.ops.vllm.sdot4_dispatch(x_2d, w, w_s, bias, x.dtype, a_scale)
         return out.view(out_shape)
+
+
+# S113 WP-5.3: the dispatch above silently falls back to the W8A8 numeric face
+# when the loaded `_rocm_C` does not export the W8A16I GEMV (that is the case
+# for every .so built before S110: `.s104/arms/build_mnfix` included). Say so
+# once instead of letting an A/B run believe it measured W8A16I. The hard error
+# is S112's decision (its candidate ships the kernel), not this knife's.
+if _W8A16I and not _W8A16I_AVAILABLE:
+    logger.warning_once(
+        "VLLM_DCU_W8A16_INT8=1 but the loaded _rocm_C has no "
+        "w8a16_sdot4i_gemv_wholea: the int8 decode path stays on the W8A8 "
+        "numeric face (activation quantization enabled)."
+    )

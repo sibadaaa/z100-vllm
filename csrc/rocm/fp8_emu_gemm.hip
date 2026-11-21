@@ -5450,6 +5450,13 @@ torch::Tensor fp16_gemv_stream_m1(torch::Tensor x, torch::Tensor w,
               x.scalar_type(), " w ", w.scalar_type());
   TORCH_CHECK(x.is_contiguous() && w.is_contiguous(),
               "fp16_gemv_stream_m1: x/w must be contiguous");
+  // S113 WP-5.2: the kernel stages A and W with uint4 (16 B) loads, so both
+  // base pointers must be 16 B aligned. Every real caller gets that for free
+  // (256 B-aligned allocations, offset-0 views); the gate exists so a future
+  // sliced view fails loudly instead of faulting.
+  TORCH_CHECK(reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0 &&
+                  reinterpret_cast<uintptr_t>(w.data_ptr()) % 16 == 0,
+              "fp16_gemv_stream_m1: x/w must be 16-byte aligned");
   const int64_t M = x.size(0), K = x.size(1), N = w.size(0);
   TORCH_CHECK(w.size(1) == K, "fp16_gemv_stream_m1: K mismatch");
   TORCH_CHECK(M == 1, "fp16_gemv_stream_m1: M must be 1, got ", M);
@@ -5506,6 +5513,13 @@ torch::Tensor fp16_gemv_stream_mn(torch::Tensor x, torch::Tensor w,
               "fp16_gemv_stream_mn: fp16 operands only");
   TORCH_CHECK(x.is_contiguous() && w.is_contiguous(),
               "fp16_gemv_stream_mn: x/w must be contiguous");
+  // S113 WP-5.2: the kernel stages A and W with uint4 (16 B) loads, so both
+  // base pointers must be 16 B aligned. Every real caller gets that for free
+  // (256 B-aligned allocations, offset-0 views); the gate exists so a future
+  // sliced view fails loudly instead of faulting.
+  TORCH_CHECK(reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0 &&
+                  reinterpret_cast<uintptr_t>(w.data_ptr()) % 16 == 0,
+              "fp16_gemv_stream_mn: x/w must be 16-byte aligned");
   const int64_t M = x.size(0), K = x.size(1), N = w.size(0);
   TORCH_CHECK(w.size(1) == K, "fp16_gemv_stream_mn: K mismatch");
   TORCH_CHECK(M >= 1 && M <= kMsMax, "fp16_gemv_stream_mn: M must be 1..",

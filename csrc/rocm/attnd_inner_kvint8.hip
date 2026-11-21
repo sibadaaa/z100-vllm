@@ -477,6 +477,13 @@ void gfx906_attnd_decode_inner_kvint8(
   const int q_blocks = (q_len * kNpkv + kBlockM - 1) / kBlockM;
   const int nq = (int)query.size(1);
   const int segm_is_fp16 = segm_output.scalar_type() == at::kHalf ? 1 : 0;
+  // S113 WP-1: seg_stride must cover the capacity-sized segment buffer; 0
+  // keeps the historical "buffer dim == active count" contract.
+  const int seg_stride_i =
+      seg_stride > 0 ? (int)seg_stride : (int)num_segments;
+  TORCH_CHECK(seg_stride_i >= (int)num_segments &&
+                  seg_stride_i <= (int)segm_output.size(2),
+              "kvint8: seg_stride out of range");
   const dim3 block(kThreads);
   const hipStream_t stream = at::cuda::getCurrentCUDAStream();
 
@@ -533,13 +540,13 @@ void gfx906_attnd_decode_inner_kvint8(
           sop, smx, sex, qp, kp, vp, btp, slp, cup, (float)scale,             \
           (int)num_segments, nq, page_stride, token_stride, head_stride,      \
           block_size, ks, ks_p, ks_t, ks_h, vs, vs_p, vs_t, vs_h,            \
-          segm_is_fp16, seg_stride);                                        \
+          segm_is_fp16, seg_stride_i);                                          \
     else                                                                      \
       attnd_inner_kvsdot4_kernel<false, V><<<grid, block, 0, stream>>>(        \
           sop, smx, sex, qp, kp, vp, btp, slp, cup, (float)scale,             \
           (int)num_segments, nq, page_stride, token_stride, head_stride,      \
           block_size, ks, ks_p, ks_t, ks_h, vs, vs_p, vs_t, vs_h,            \
-          segm_is_fp16, seg_stride);                                        \
+          segm_is_fp16, seg_stride_i);                                          \
   } while (0)
 
   if (tps_hint == 4) {

@@ -431,6 +431,10 @@ def _kvint8_inner_gate(
         and v.dtype == torch.int8
         and q.stride(2) == 1
         and q.stride(1) == head_size
+        # S113 WP-5.2: the kernel addresses Q as [token, head, dim] with a
+        # per-token stride of num_query_heads * head_size; a padded outer
+        # stride (a sliced batch) would read neighbouring tokens' rows.
+        and q.stride(0) == q.shape[1] * head_size
         and k.stride(3) == 1
         and v.stride(3) == 1
         and k.stride(1) % 4 == 0
@@ -1083,7 +1087,10 @@ def kernel_unified_attention_3d(
     BLOCK_Q: tl.constexpr,  # int
     num_seqs: tl.int32,
     BLOCK_M: tl.constexpr,  # int
-    NUM_SEGMENTS_PER_SEQ: tl.constexpr,  # int
+    NUM_SEGMENTS_PER_SEQ: tl.constexpr,  # int, ACTIVE segments
+    SEG_STRIDE: tl.constexpr,  # int, segment dim of the buffers; when the
+    # buffers are sized by a capacity policy (gfx906 decode 256) this exceeds
+    # NUM_SEGMENTS_PER_SEQ and the producer address math must use it (S113).
     USE_MM_PREFIX: tl.constexpr,  # bool
     MAX_MM_RANGES: tl.constexpr,  # int
     mm_prefix_range_ptr,  # [num_seqs] - prefix length for each sequence
@@ -1115,6 +1122,9 @@ def kernel_unified_attention_3d(
 
     # number of segments for this particular sequence
     num_segments = NUM_SEGMENTS_PER_SEQ
+    seg_stride_c: tl.constexpr = (
+        SEG_STRIDE if SEG_STRIDE > 0 else NUM_SEGMENTS_PER_SEQ
+    )
     tiles_per_segment = cdiv_fn(seq_len, num_segments * TILE_SIZE)
 
     if segm_idx * tiles_per_segment * TILE_SIZE >= seq_len:
@@ -1461,8 +1471,8 @@ def kernel_unified_attention_3d(
 
     segm_output_offset = (
         query_offset_0[:, None].to(tl.int64)
-        * (num_query_heads * NUM_SEGMENTS_PER_SEQ * HEAD_SIZE_PADDED)
-        + query_offset_1[:, None] * (NUM_SEGMENTS_PER_SEQ * HEAD_SIZE_PADDED)
+        * (num_query_heads * seg_stride_c * HEAD_SIZE_PADDED)
+        + query_offset_1[:, None] * (seg_stride_c * HEAD_SIZE_PADDED)
         + segm_idx * HEAD_SIZE_PADDED
         + tl.arange(0, HEAD_SIZE_PADDED)[None, :]
     )
@@ -1472,8 +1482,8 @@ def kernel_unified_attention_3d(
         mask=dim_mask[None, :] & query_mask_0[:, None] & query_mask_1[:, None],
     )
     segm_offset = (
-        query_offset_0.to(tl.int64) * (num_query_heads * NUM_SEGMENTS_PER_SEQ)
-        + query_offset_1 * NUM_SEGMENTS_PER_SEQ
+        query_offset_0.to(tl.int64) * (num_query_heads * seg_stride_c)
+        + query_offset_1 * seg_stride_c
         + segm_idx
     )
     tl.store(segm_max_ptr + segm_offset, M, mask=query_mask_0 & query_mask_1)
@@ -1512,6 +1522,7 @@ def kernel_unified_attention_3d_mq2(
     BLOCK_M: tl.constexpr,
     BLOCK_Q: tl.constexpr,
     NUM_SEGMENTS_PER_SEQ: tl.constexpr,
+    SEG_STRIDE: tl.constexpr,
 ):
     """S53 P1: single-CTA merged verify kernel (2 q-tiles, shared KV tiles).
 
@@ -1534,6 +1545,9 @@ def kernel_unified_attention_3d_mq2(
 
     seq_len = tl.load(seq_lens_ptr)
     context_len = seq_len - q_len
+    seg_stride_c: tl.constexpr = (
+        SEG_STRIDE if SEG_STRIDE > 0 else NUM_SEGMENTS_PER_SEQ
+    )
     tiles_per_segment = cdiv_fn(seq_len, NUM_SEGMENTS_PER_SEQ * TILE_SIZE)
     if segm_idx * tiles_per_segment * TILE_SIZE >= seq_len:
         return
@@ -1652,15 +1666,15 @@ def kernel_unified_attention_3d_mq2(
     segm_row_1 = query_pos_1
     segm_output_offset_0 = (
         segm_row_0[:, None].to(tl.int64)
-        * (num_query_heads * NUM_SEGMENTS_PER_SEQ * HEAD_SIZE_PADDED)
-        + query_offset_1_0[:, None] * (NUM_SEGMENTS_PER_SEQ * HEAD_SIZE_PADDED)
+        * (num_query_heads * seg_stride_c * HEAD_SIZE_PADDED)
+        + query_offset_1_0[:, None] * (seg_stride_c * HEAD_SIZE_PADDED)
         + segm_idx * HEAD_SIZE_PADDED
         + tl.arange(0, HEAD_SIZE_PADDED)[None, :]
     )
     segm_output_offset_1 = (
         segm_row_1[:, None].to(tl.int64)
-        * (num_query_heads * NUM_SEGMENTS_PER_SEQ * HEAD_SIZE_PADDED)
-        + query_offset_1_1[:, None] * (NUM_SEGMENTS_PER_SEQ * HEAD_SIZE_PADDED)
+        * (num_query_heads * seg_stride_c * HEAD_SIZE_PADDED)
+        + query_offset_1_1[:, None] * (seg_stride_c * HEAD_SIZE_PADDED)
         + segm_idx * HEAD_SIZE_PADDED
         + tl.arange(0, HEAD_SIZE_PADDED)[None, :]
     )
@@ -1675,13 +1689,13 @@ def kernel_unified_attention_3d_mq2(
         mask=dim_mask[None, :] & qm0_1[:, None] & qm1[:, None],
     )
     segm_offset_0 = (
-        segm_row_0.to(tl.int64) * (num_query_heads * NUM_SEGMENTS_PER_SEQ)
-        + query_offset_1_0 * NUM_SEGMENTS_PER_SEQ
+        segm_row_0.to(tl.int64) * (num_query_heads * seg_stride_c)
+        + query_offset_1_0 * seg_stride_c
         + segm_idx
     )
     segm_offset_1 = (
-        segm_row_1.to(tl.int64) * (num_query_heads * NUM_SEGMENTS_PER_SEQ)
-        + query_offset_1_1 * NUM_SEGMENTS_PER_SEQ
+        segm_row_1.to(tl.int64) * (num_query_heads * seg_stride_c)
+        + query_offset_1_1 * seg_stride_c
         + segm_idx
     )
     tl.store(segm_max_ptr + segm_offset_0, M0, mask=qm0_0 & qm1)
@@ -2078,6 +2092,7 @@ def unified_attention(
             num_seqs=num_seqs,
             BLOCK_M=BLOCK_M,
             NUM_SEGMENTS_PER_SEQ=num_segments,
+            SEG_STRIDE=segm_output.shape[2],
             # num_warps=None keeps the Triton defaults on non-gfx906 platforms
             **(
                 {"num_warps": num_warps, "num_stages": num_stages}
@@ -2188,7 +2203,15 @@ def unified_attention(
                 softmax_scale,
                 num_segments,
                 True,
-                (max_seqlen_k + num_segments * 16 - 1) // (num_segments * 16),
+                # S113 WP-2: only the RUNTIME seq_len may pick the segment trip
+                # count. Under capture max_seqlen_k is a fixed bucket, and a
+                # graph replayed at another seq_len would otherwise scan a
+                # pinned (too short) prefix of the KV cache.
+                0
+                if torch.cuda.is_current_stream_capturing()
+                else (max_seqlen_k + num_segments * 16 - 1)
+                // (num_segments * 16),
+                segm_output.shape[2],
             )
             reduce_segments[(q.shape[0], num_query_heads)](
                 output_ptr=out,
@@ -2263,9 +2286,15 @@ def unified_attention(
                 num_segments,
                 True,
                 # Compile-time trip-count hint (buckets inside the op).
-                (max_seqlen_k + num_segments * 16 - 1) // (num_segments * 16),
+                # S113 WP-2: pinned only when the hint follows the runtime
+                # seq_len; under graph capture it must stay dynamic.
+                0
+                if torch.cuda.is_current_stream_capturing()
+                else (max_seqlen_k + num_segments * 16 - 1)
+                // (num_segments * 16),
                 k_descale,
                 v_descale,
+                segm_output.shape[2],
             )
             reduce_segments[(q.shape[0], num_query_heads)](
                 output_ptr=out,
@@ -2479,6 +2508,7 @@ def unified_attention(
                 BLOCK_M=BLOCK_M,
                 BLOCK_Q=BLOCK_Q,
                 NUM_SEGMENTS_PER_SEQ=num_segments,
+                SEG_STRIDE=softmax_segm_output.shape[2],
                 **(
                     {"num_warps": _decode_num_warps(head_size, max_seqlen_k),
                      "num_stages": (
@@ -2581,7 +2611,13 @@ def unified_attention(
                 softmax_scale,
                 num_segments,
                 True,
-                (max_seqlen_k + num_segments * 16 - 1) // (num_segments * 16),
+                # S113 WP-2: dynamic trip count under graph capture (see the
+                # prefill-side note above).
+                0
+                if torch.cuda.is_current_stream_capturing()
+                else (max_seqlen_k + num_segments * 16 - 1)
+                // (num_segments * 16),
+                softmax_segm_output.shape[2],
             )
             reduce_segments[(q.shape[0], num_query_heads)](
                 output_ptr=out,
@@ -2664,10 +2700,15 @@ def unified_attention(
                 softmax_scale,
                 num_segments,
                 True,
-                # Exp E: compile-time trip-count hint (buckets inside the op)
-                (max_seqlen_k + num_segments * 16 - 1) // (num_segments * 16),
+                # Exp E: compile-time trip-count hint (buckets inside the op).
+                # S113 WP-2: dynamic under graph capture (see prefill note).
+                0
+                if torch.cuda.is_current_stream_capturing()
+                else (max_seqlen_k + num_segments * 16 - 1)
+                // (num_segments * 16),
                 k_descale,
                 v_descale,
+                softmax_segm_output.shape[2],
             )
             reduce_segments[(q.shape[0], num_query_heads)](
                 output_ptr=out,

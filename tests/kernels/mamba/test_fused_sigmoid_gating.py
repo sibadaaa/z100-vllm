@@ -352,3 +352,89 @@ def test_gfx906_packed_decode_matches_indexed_decode():
         packed_out.squeeze(1), indexed_out.squeeze(0), rtol=1e-3, atol=1e-3
     )
     torch.testing.assert_close(packed_state, indexed_state, rtol=1e-3, atol=1e-3)
+
+
+def _indexed_case(batch, slots, dtype, device, cache_transposed):
+    """Build one indexed-decode case for the negative-index contract test."""
+    tokens, heads, kv_heads, key_dim, value_dim = batch, 2, 4, 8, 3
+    g = torch.Generator(device="cpu").manual_seed(3)
+    rnd = lambda *shape: torch.randn(*shape, generator=g).to(device=device, dtype=dtype)
+    q = rnd(1, tokens, heads, key_dim)
+    k = rnd(1, tokens, heads, key_dim)
+    v = rnd(1, tokens, kv_heads, value_dim)
+    a = rnd(tokens, kv_heads)
+    b = rnd(tokens, kv_heads)
+    A_log = rnd(kv_heads)
+    dt_bias = rnd(kv_heads)
+    state_shape = (
+        (slots, kv_heads, value_dim, key_dim)
+        if not cache_transposed
+        else (slots, kv_heads, key_dim, value_dim)
+    )
+    state = torch.randn(*state_shape, generator=g).to(device=device, dtype=torch.float32)
+    return q, k, v, a, b, A_log, dt_bias, state
+
+
+def test_gfx906_indexed_decode_ignores_negative_state_indices():
+    """S113 WP-4: a -1 slot must mean "no state", not the last slot.
+
+    The kernel contract (csrc/mamba/gfx906_decode_kernels.cu:417-421) is: for a
+    negative state index the output row is zero and the state is untouched. The
+    python gather/scatter fallback used a bare index_select, which wraps -1 to
+    the last slot -- it read that request's state and then overwrote it.
+    """
+    torch.manual_seed(0)
+    dtype = torch.float16
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    tokens, slots = 3, 7
+    q, k, v, a, b, A_log, dt_bias, state = _indexed_case(
+        tokens, slots, dtype, device, cache_transposed=False
+    )
+    state_indices = torch.tensor([3, -1, 5], device=device, dtype=torch.int32)
+    before = state.clone()
+
+    # Force the python fallback: the custom op only takes int32 indices, and
+    # the fallback is what handles an int64 table (or a missing op).
+    out, final = fsg._fused_sigmoid_gating_delta_rule_indexed_decode_gfx906(
+        A_log=A_log, a=a, b=b, dt_bias=dt_bias, q=q, k=k, v=v, beta=1.0,
+        threshold=20.0, scale=q.shape[-1] ** -0.5, initial_state=state,
+        ssm_state_indices=state_indices.long(),
+        use_qk_l2norm_in_kernel=True,
+    )
+
+    # -1 row: zero output, and the last slot is byte-identical afterwards.
+    assert torch.count_nonzero(out[0, 1]) == 0
+    torch.testing.assert_close(final[6], before[6], rtol=0.0, atol=0.0)
+    # Valid slots did move.
+    assert not torch.equal(final[3], before[3])
+    assert not torch.equal(final[5], before[5])
+    # Untouched slots stay put.
+    untouched = torch.ones(slots, device=device, dtype=torch.bool)
+    untouched[torch.tensor([3, 5], device=device)] = False
+    untouched[6] = False
+    torch.testing.assert_close(final[untouched], before[untouched])
+
+
+def test_gfx906_indexed_decode_kv_cache_ignores_negative_state_indices():
+    """S113 WP-4: same contract on the transposed (KV-cache) state variant."""
+    torch.manual_seed(0)
+    dtype = torch.float16
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    tokens, slots = 3, 7
+    q, k, v, a, b, A_log, dt_bias, state = _indexed_case(
+        tokens, slots, dtype, device, cache_transposed=True
+    )
+    state_indices = torch.tensor([3, -1, 5], device=device, dtype=torch.int32)
+    before = state.clone()
+
+    out, final = fsg.fused_sigmoid_gating_delta_rule_update_kv_cache_gfx906(
+        A_log=A_log, a=a, b=b, dt_bias=dt_bias, q=q, k=k, v=v, beta=1.0,
+        threshold=20.0, scale=q.shape[-1] ** -0.5, initial_state=state,
+        ssm_state_indices=state_indices.long(),
+        use_qk_l2norm_in_kernel=True,
+    )
+
+    assert torch.count_nonzero(out[0, 1]) == 0
+    torch.testing.assert_close(final[6], before[6], rtol=0.0, atol=0.0)
+    assert not torch.equal(final[3], before[3])
+    assert not torch.equal(final[5], before[5])

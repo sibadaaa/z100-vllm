@@ -64,7 +64,8 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, rocm_ops) {
       "Tensor value_cache, Tensor block_tables, Tensor seq_lens, "
       "Tensor cu_query_lens, float scale, int num_segments, "
       "bool delayed_merge, int tps_hint, "
-      "Tensor? k_descale=None, Tensor? v_descale=None) -> ()");
+      "Tensor? k_descale=None, Tensor? v_descale=None, "
+      "int seg_stride = 0) -> ()");
   rocm_ops.impl("gfx906_attnd_decode_inner", torch::kCUDA,
                 &gfx906_attnd_decode_inner);
 
