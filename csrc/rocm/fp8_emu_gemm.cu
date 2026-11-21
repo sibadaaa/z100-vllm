@@ -76,6 +76,7 @@ using vllm::gfx906_emu::fp8_lut_stage;
 using vllm::gfx906_emu::fp8_lut_u16;
 using vllm::gfx906_emu::fp8x4_to_f16x2x2;
 using vllm::gfx906_emu::fp8x4_to_f16x2x2_alu;
+using vllm::gfx906_emu::gemv_scale_block_idx;
 
 constexpr int kMsMax = 8;    // GEMV covers M <= 8 (decode)
 constexpr int kNtMax = 512;  // max GEMV threads per block (power of two)
@@ -736,6 +737,17 @@ static int gemv_chains() {
   return ch;
 }
 
+// S115 WP-A: select the cpb == 8 shift specialisation of the GEMV hot paths.
+// 0 = today's dispatch (default, byte-identical); 1 = shift-3 instances when
+// cpb == 8 (production block_k = 128 / chunk = 16).  Rollback = unset the env.
+int gemv_cpb_shift_enabled() {
+  static const bool on = []() {
+    const char* e = std::getenv("VLLM_DCU_FP8_GEMV_CPB_SHIFT");
+    return e != nullptr && std::atoi(e) != 0;
+  }();
+  return on;
+}
+
 static bool gemv_pk_enabled() {
   const int ov = gemv_arm_override().pk;
   if (ov >= 0 && ov != 1) return false;
@@ -867,7 +879,7 @@ static bool gemv_pk_enabled() {
   } while (0)
 
 template <int PF, int MS, int RW, typename T, bool PK = false,
-          bool EXACT = false, int CPL = 1, int CH = 1>
+          bool EXACT = false, int CPL = 1, int CH = 1, int kCpbShift = -1>
 __global__ void fp8_emu_gemv_stream_block_kernel(
     const uint8_t* __restrict__ a,      // [M, K] fp8 (a16 == 0) or fp16 (a16)
     const uint8_t* __restrict__ w,      // [N, K], row stride w_stride
@@ -1048,7 +1060,8 @@ __global__ void fp8_emu_gemv_stream_block_kernel(
         for (int c = 0; c < CPL; ++c) {                                      \
           /* Pass c owns chunks [c*64, c*64+64); a partial slice bounds it. */\
           if (lane >= min(64, totc_ - c * 64)) continue;                     \
-          const int kbc = ((s0_ >> 4) + c * 64 + lane) / cpb;                \
+          const int kbc = gemv_scale_block_idx(                              \
+              (s0_ >> 4) + c * 64 + lane, cpb, kCpbShift);                   \
           uint32_t p[8];                                                     \
           VLLM_GEMV_LUT_WIDEN(sl, vvc[c], p);                                \
           _Pragma("unroll")                                                  \
@@ -1159,7 +1172,7 @@ int stream_ms_for(int M) {
 // Gate: VLLM_DCU_FP8_GEMV_M1 (default 0; W8A16 dispatch, M == 1 only).
 // S40 A1: PF selects the W prefetch ring depth (2 = production text, 4 =
 // VLLM_DCU_FP8_GEMV_PF4=1); see gemv_pf4_enabled above.
-template <int PF, int RW, int CPL, typename T>
+template <int PF, int RW, int CPL, typename T, int kCpbShift = -1>
 __global__ void fp8_emu_gemv_stream_m1_kernel(
     const uint8_t* __restrict__ a,      // [1, K] fp16 (W8A16 route)
     const uint8_t* __restrict__ w,      // [N, K], row stride w_stride
@@ -1289,7 +1302,8 @@ __global__ void fp8_emu_gemv_stream_m1_kernel(
           VLLM_GEMV_A_READ(ap, vvc[c], xa, xb);                              \
           float lc = 0.0f;                                                   \
           VLLM_GEMV_MAC(p, xa, xb, lc, false);                               \
-          const int kbc = ((s0_ >> 4) + c * 64 + lane) / cpb;                \
+          const int kbc = gemv_scale_block_idx(                              \
+              (s0_ >> 4) + c * 64 + lane, cpb, kCpbShift);                   \
           loc += lc * reinterpret_cast<const float*>(sA + kSlice)[kbc];      \
         }                                                                    \
         acc[rr] += loc;                                                      \
@@ -1371,7 +1385,7 @@ __global__ void reduce_splitk_m1_kernel(const float* __restrict__ partial,
   out[n] = static_cast<T>(v);
 }
 
-template <int PF, int RW, int CPL, typename T>
+template <int PF, int RW, int CPL, typename T, int kCpbShift = -1>
 void launch_gemv_stream_m1(int N, int K, int64_t w_stride, int rows, int nt,
                            int nkb, int block_n, int cpb, const uint8_t* A,
                            const uint8_t* W, const float* w_s,
@@ -1382,9 +1396,10 @@ void launch_gemv_stream_m1(int N, int K, int64_t w_stride, int rows, int nt,
                       (size_t)nkb * sizeof(float);
   dim3 grid((N + rows - 1) / rows);
   dim3 block(nt);
-  fp8_emu_gemv_stream_m1_kernel<PF, RW, CPL, T><<<grid, block, smem, stream>>>(
-      A, W, w_s, lut, bias, C, N, K, w_stride, rows, nkb, block_n, cpb, K,
-      nullptr);
+  fp8_emu_gemv_stream_m1_kernel<PF, RW, CPL, T, kCpbShift>
+      <<<grid, block, smem, stream>>>(
+          A, W, w_s, lut, bias, C, N, K, w_stride, rows, nkb, block_n, cpb, K,
+          nullptr);
 }
 
 // M == 1 dispatch of the m1 kernel; rows/nt come from `stream_block_select`
@@ -1448,6 +1463,8 @@ void dispatch_gemv_stream_m1(int N, int K, int64_t w_stride, int rows, int nt,
                              const __half* lut, const T* bias, T* C,
                              hipStream_t stream) {
   const int rw = gemv_rw(rows, nt);
+  // S115 WP-A: cpb == 8 shift arm (see dispatch_gemv_stream).
+  const bool sh8 = gemv_cpb_shift_enabled() && cpb == 8;
   // S103 WP-B: CPL gate.  The scale-group stride (cpb chunks) must divide the
   // lane width (no group straddle); only the RW <= 2 geometries carry CPL > 1
   // (instantiation budget); the LDS gate keeps the CPL-wide A slice inside
@@ -1463,35 +1480,39 @@ void dispatch_gemv_stream_m1(int N, int K, int64_t w_stride, int rows, int nt,
   if (cpl > 1) {
     // CPL arm: no split-K (S37's segment offsets align to the shipped slice
     // only).  PF follows the shipped rule (PF=4 for rw <= 2).
-#define S103_M1_CPL_CASE(CPLv)                                               \
+// S115 WP-A: one generic marcro body, `SHIFTv` picked by the caller.
+#define S103_M1_LAUNCH(PFv, RWv, CPLv, SHIFTv)                               \
+  launch_gemv_stream_m1<PFv, RWv, CPLv, T, SHIFTv>(                          \
+      N, K, w_stride, rows, nt, nkb, block_n, cpb, A, W, w_s, lut, bias, C,   \
+      stream)
+#define S103_M1_CPL_CASE(CPLv, SHIFTv)                                       \
   do {                                                                       \
     if (gemv_pf4_enabled()) {                                                \
       if (rw == 1)                                                           \
-        launch_gemv_stream_m1<4, 1, CPLv, T>(N, K, w_stride, rows, nt, nkb,  \
-                                             block_n, cpb, A, W, w_s, lut,   \
-                                             bias, C, stream);               \
+        S103_M1_LAUNCH(4, 1, CPLv, SHIFTv);                                   \
       else                                                                   \
-        launch_gemv_stream_m1<4, 2, CPLv, T>(N, K, w_stride, rows, nt, nkb,  \
-                                             block_n, cpb, A, W, w_s, lut,   \
-                                             bias, C, stream);               \
+        S103_M1_LAUNCH(4, 2, CPLv, SHIFTv);                                   \
     } else {                                                                 \
       if (rw == 1)                                                           \
-        launch_gemv_stream_m1<2, 1, CPLv, T>(N, K, w_stride, rows, nt, nkb,  \
-                                             block_n, cpb, A, W, w_s, lut,   \
-                                             bias, C, stream);               \
+        S103_M1_LAUNCH(2, 1, CPLv, SHIFTv);                                   \
       else                                                                   \
-        launch_gemv_stream_m1<2, 2, CPLv, T>(N, K, w_stride, rows, nt, nkb,  \
-                                             block_n, cpb, A, W, w_s, lut,   \
-                                             bias, C, stream);               \
+        S103_M1_LAUNCH(2, 2, CPLv, SHIFTv);                                   \
     }                                                                        \
   } while (0)
     switch (cpl) {
-      case 2: S103_M1_CPL_CASE(2); break;
-      case 4: S103_M1_CPL_CASE(4); break;
+      case 2:
+        if (sh8) S103_M1_CPL_CASE(2, 3);
+        S103_M1_CPL_CASE(2, -1);
+        break;
+      case 4:
+        if (sh8) S103_M1_CPL_CASE(4, 3);
+        S103_M1_CPL_CASE(4, -1);
+        break;
       default: cpl = 1; break;
     }
     if (cpl > 1) return;
 #undef S103_M1_CPL_CASE
+#undef S103_M1_LAUNCH
   }
   const int S = splitk_segments();
   // A split-K segment must start on a kStreamChunk boundary: every W chunk /
@@ -1542,6 +1563,20 @@ void dispatch_gemv_stream_m1(int N, int K, int64_t w_stride, int rows, int nt,
             ws, bias, C, N, S);                                              \
         return;                                                              \
       }                                                                      \
+    }                                                                        \
+    /* S115 WP-A: shift-3 first (rw <= 2 only: the production geometry), */  \
+    /* generic division as the fallback. */                                  \
+    if (sh8 && rw <= 1) {                                                    \
+      launch_gemv_stream_m1<PFv, 1, 1, T, 3>(N, K, w_stride, rows, nt, nkb,  \
+                                             block_n, cpb, A, W, w_s, lut,   \
+                                             bias, C, stream);               \
+      return;                                                                \
+    }                                                                        \
+    if (sh8 && rw == 2) {                                                    \
+      launch_gemv_stream_m1<PFv, 2, 1, T, 3>(N, K, w_stride, rows, nt, nkb,  \
+                                             block_n, cpb, A, W, w_s, lut,   \
+                                             bias, C, stream);               \
+      return;                                                                \
     }                                                                        \
     if (rw <= 1) {                                                           \
       launch_gemv_stream_m1<PFv, 1, 1, T>(N, K, w_stride, rows, nt, nkb,     \
@@ -1640,7 +1675,7 @@ __device__ __forceinline__ uint4 silu_mul_u4(uint4 g, uint4 u) {
   return r;
 }
 
-template <int RW, int CPL, typename T>
+template <int RW, int CPL, typename T, int kCpbShift = -1>
 __global__ void fp8_emu_gemv_wholea_m1_kernel(
     const uint8_t* __restrict__ a,      // [1, K] fp16 (W8A16 route); smul=1:
                                         // [1, 2K] gate_up output (g|u halves)
@@ -1761,7 +1796,8 @@ __global__ void fp8_emu_gemv_wholea_m1_kernel(
           VLLM_GEMV_A_READ(ap, vvc[c], xa, xb);                              \
           float lc = 0.0f;                                                   \
           VLLM_GEMV_MAC(p, xa, xb, lc, false);                               \
-          const int kbc = ((s0_ >> 4) + c * 64 + lane) / cpb;                \
+          const int kbc = gemv_scale_block_idx(                              \
+              (s0_ >> 4) + c * 64 + lane, cpb, kCpbShift);                   \
           loc += lc * sscale[kbc];                                           \
         }                                                                    \
         acc[rr] += loc;                                                      \
@@ -1925,7 +1961,8 @@ __global__ void fp8_emu_gemv_wholea_l2_m1_kernel(
           VLLM_GEMV_A_READ(ap, vvc[c], xa, xb);                              \
           float lc = 0.0f;                                                   \
           VLLM_GEMV_MAC(p, xa, xb, lc, false);                               \
-          const int kbc = ((s0_ >> 4) + c * 64 + lane) / cpb;                \
+          const int kbc = gemv_scale_block_idx(                              \
+              (s0_ >> 4) + c * 64 + lane, cpb, -1);                         \
           loc += lc * sscale[kbc];                                           \
         }                                                                    \
         acc[rr] += loc;                                                      \
@@ -2024,7 +2061,7 @@ void dispatch_gemv_wholea_l2_m1(int N, int K, int64_t w_stride, int rows,
   }
 }
 
-template <int RW, int CPL, typename T>
+template <int RW, int CPL, typename T, int kCpbShift = -1>
 void launch_gemv_wholea_m1(int N, int K, int64_t w_stride, int rows, int nt,
                            int nkb, int block_n, int cpb, const uint8_t* A,
                            const uint8_t* W, const float* w_s,
@@ -2034,8 +2071,10 @@ void launch_gemv_wholea_m1(int N, int K, int64_t w_stride, int rows, int nt,
   const size_t smem = (size_t)K * sizeof(__half) + (size_t)nkb * sizeof(float);
   dim3 grid((N + rows - 1) / rows);
   dim3 block(nt);
-  fp8_emu_gemv_wholea_m1_kernel<RW, CPL, T><<<grid, block, smem, stream>>>(
-      A, W, w_s, lut, bias, C, N, K, w_stride, rows, nkb, block_n, cpb, smul);
+  fp8_emu_gemv_wholea_m1_kernel<RW, CPL, T, kCpbShift>
+      <<<grid, block, smem, stream>>>(
+          A, W, w_s, lut, bias, C, N, K, w_stride, rows, nkb, block_n, cpb,
+          smul);
 }
 
 // M == 1 dispatch of the whole-A kernel; rows/nt come from
@@ -2049,28 +2088,49 @@ void dispatch_gemv_wholea_m1(int N, int K, int64_t w_stride, int rows, int nt,
                              const __half* lut, const T* bias, T* C,
                              hipStream_t stream, const int smul = 0) {
   const int rw = gemv_rw(rows, nt);
+  // S115 WP-A: cpb == 8 shift arm (see dispatch_gemv_stream).
+  const bool sh8 = gemv_cpb_shift_enabled() && cpb == 8;
   // S103 WP-B: CPL gate (scale-group stride divides; RW <= 2 only).  The
   // whole-A smem is CPL-independent (the A row is fully staged already).
   if (cpl > 1 && ((cpb % cpl) != 0 || rw > 2 || cpl > 4)) cpl = 1;
   if (cpl > 1) {
-#define S103_WA_CPL_CASE(CPLv)                                              \
+#define S103_WA_CPL_CASE(CPLv, SHIFTv)                                       \
   do {                                                                       \
     if (rw <= 1)                                                             \
-      launch_gemv_wholea_m1<1, CPLv, T>(N, K, w_stride, rows, nt, nkb,       \
-                                        block_n, cpb, A, W, w_s, lut, bias,  \
-                                        C, stream, smul);                    \
+      launch_gemv_wholea_m1<1, CPLv, T, SHIFTv>(                             \
+          N, K, w_stride, rows, nt, nkb, block_n, cpb, A, W, w_s, lut, bias,  \
+          C, stream, smul);                                                  \
     else                                                                     \
-      launch_gemv_wholea_m1<2, CPLv, T>(N, K, w_stride, rows, nt, nkb,       \
-                                        block_n, cpb, A, W, w_s, lut, bias,  \
-                                        C, stream, smul);                    \
+      launch_gemv_wholea_m1<2, CPLv, T, SHIFTv>(                             \
+          N, K, w_stride, rows, nt, nkb, block_n, cpb, A, W, w_s, lut, bias,  \
+          C, stream, smul);                                                  \
   } while (0)
     switch (cpl) {
-      case 2: S103_WA_CPL_CASE(2); break;
-      case 4: S103_WA_CPL_CASE(4); break;
+      case 2:
+        if (sh8) S103_WA_CPL_CASE(2, 3);
+        S103_WA_CPL_CASE(2, -1);
+        break;
+      case 4:
+        if (sh8) S103_WA_CPL_CASE(4, 3);
+        S103_WA_CPL_CASE(4, -1);
+        break;
       default: cpl = 1; break;
     }
     if (cpl > 1) return;
 #undef S103_WA_CPL_CASE
+  }
+  // S115 WP-A: shift-3 copies for the RW <= 2 geometries (production).
+  if (sh8 && rw <= 2) {
+    if (rw <= 1) {
+      launch_gemv_wholea_m1<1, 1, T, 3>(N, K, w_stride, rows, nt, nkb, block_n,
+                                        cpb, A, W, w_s, lut, bias, C, stream,
+                                        smul);
+    } else {
+      launch_gemv_wholea_m1<2, 1, T, 3>(N, K, w_stride, rows, nt, nkb, block_n,
+                                        cpb, A, W, w_s, lut, bias, C, stream,
+                                        smul);
+    }
+    return;
   }
   if (rw <= 1) {
     launch_gemv_wholea_m1<1, 1, T>(N, K, w_stride, rows, nt, nkb, block_n, cpb, A,
@@ -2204,7 +2264,8 @@ __global__ void fp8_emu_gemv_wholea_ms_kernel(
           if (lane >= min(64, totc_ - c * 64)) continue;                     \
           uint32_t p[8];                                                     \
           VLLM_GEMV_LUT_WIDEN(sl, vvc[c], p);                                \
-          const int kbc = ((s0_ >> 4) + c * 64 + lane) / cpb;                \
+          const int kbc = gemv_scale_block_idx(                              \
+              (s0_ >> 4) + c * 64 + lane, cpb, -1);                         \
           _Pragma("unroll")                                                  \
           for (int m = 0; m < MS; ++m) {                                     \
             if (m < M) {                                                     \
@@ -2463,7 +2524,8 @@ __global__ void fp8_emu_gemv_wholea_ms8_kernel(
           if (lane >= min(64, totc_ - c * 64)) continue;                     \
           uint32_t p[8];                                                     \
           VLLM_GEMV_LUT_WIDEN(sl, pf[B][rr][c], p);                          \
-          const int kbc = ((s0_ >> 4) + c * 64 + lane) / cpb;                \
+          const int kbc = gemv_scale_block_idx(                              \
+              (s0_ >> 4) + c * 64 + lane, cpb, -1);                         \
           const int adx = (s0_ >> 4) + c * 64 + lane;                        \
           _Pragma("unroll")                                                  \
           for (int m = 0; m < MS; ++m) {                                     \
@@ -2647,7 +2709,8 @@ fp8_emu_gemv_wholea_ms8lf_kernel(
           if (lane >= min(64, totc_ - c * 64)) continue;                     \
           uint32_t p[8];                                                     \
           VLLM_GEMV_LUT_WIDEN(sl, pf[B][rr][c], p);                          \
-          const int kbc = ((s0_ >> 4) + c * 64 + lane) / cpb;                \
+          const int kbc = gemv_scale_block_idx(                              \
+              (s0_ >> 4) + c * 64 + lane, cpb, -1);                         \
           const int adx = (s0_ >> 4) + c * 64 + lane;                        \
           _Pragma("unroll")                                                  \
           for (int m = 0; m < MS; ++m) {                                     \
@@ -2871,7 +2934,7 @@ void dispatch_gemv_wholea_ms8lf(int M, int N, int K, int64_t w_stride,
 
 
 template <int PF, int MS, int RW, typename T, bool PK = false,
-          bool EXACT = false, int CPL = 1, int CH = 1>
+          bool EXACT = false, int CPL = 1, int CH = 1, int kCpbShift = -1>
 void launch_gemv_stream_pf(int M, int N, int K, int64_t w_stride, int rows,
                            int nt, int nkb, int block_n, int cpb, bool a16,
                            const uint8_t* A, const uint8_t* W,
@@ -2882,14 +2945,14 @@ void launch_gemv_stream_pf(int M, int N, int K, int64_t w_stride, int rows,
                       (size_t)(EXACT ? MS : M) * nkb * sizeof(float);
   dim3 grid((N + rows - 1) / rows);
   dim3 block(nt);
-  fp8_emu_gemv_stream_block_kernel<PF, MS, RW, T, PK, EXACT, CPL, CH>
+  fp8_emu_gemv_stream_block_kernel<PF, MS, RW, T, PK, EXACT, CPL, CH, kCpbShift>
       <<<grid, block, smem, stream>>>(A, W, a_s, w_s, lut, bias, C, M, N, K,
                                       w_stride, rows, nkb, block_n, cpb,
                                       a16 ? 1 : 0);
 }
 
 template <int MS, int RW, typename T, bool PK = false, bool EXACT = false,
-          int CPL = 1, int CH = 1>
+          int CPL = 1, int CH = 1, int kCpbShift = -1>
 void launch_gemv_stream(int M, int N, int K, int64_t w_stride, int rows, int nt,
                         int nkb, int block_n, int cpb, bool a16,
                         const uint8_t* A, const uint8_t* W, const float* a_s,
@@ -2899,16 +2962,15 @@ void launch_gemv_stream(int M, int N, int K, int64_t w_stride, int rows, int nt,
   // the RW > 2, PF = 4 fat kernels out of the binary).
   if constexpr (RW <= 2 && !PK) {
     if (gemv_pf4_enabled()) {
-      launch_gemv_stream_pf<4, MS, RW, T, PK, EXACT, CPL, CH>(
+      launch_gemv_stream_pf<4, MS, RW, T, PK, EXACT, CPL, CH, kCpbShift>(
           M, N, K, w_stride, rows, nt, nkb, block_n, cpb, a16, A, W, a_s, w_s,
           lut, bias, C, stream);
       return;
     }
   }
-  launch_gemv_stream_pf<2, MS, RW, T, PK, EXACT, CPL, CH>(M, N, K, w_stride, rows, nt,
-                                                 nkb, block_n, cpb, a16, A, W,
-                                                 a_s, w_s, lut, bias, C,
-                                                 stream);
+  launch_gemv_stream_pf<2, MS, RW, T, PK, EXACT, CPL, CH, kCpbShift>(
+      M, N, K, w_stride, rows, nt, nkb, block_n, cpb, a16, A, W, a_s, w_s, lut,
+      bias, C, stream);
 }
 
 // S23 / O4: highest M that may still take the streaming decode kernel.
@@ -3089,10 +3151,13 @@ void dispatch_gemv_stream(int M, int N, int K, int64_t w_stride, int rows,
   const int rw = gemv_rw(rows, nt);
   // PK/EXACT select the M3FAST arms (fp16-pair MAC / compile-time M bound);
   // both are off unless VLLM_DCU_FP8_GEMV_M3FAST asked for them.
-#define VLLM_FP8_EMU_GEMV_STREAM_RW(MS, PKv, EXACTv)                         \
+// S115 WP-A: `SHIFTv` only shapes the RW == 1 arm (the production geometry);
+// the wider-RW fallbacks keep the generic division so the instance count of
+// the fat kernels does not grow with RW.
+#define VLLM_FP8_EMU_GEMV_STREAM_RW(MS, PKv, EXACTv, SHIFTv)                 \
   do {                                                                       \
     if (rw <= 1) {                                                           \
-      launch_gemv_stream<MS, 1, T, PKv, EXACTv>(                             \
+      launch_gemv_stream<MS, 1, T, PKv, EXACTv, 1, 1, SHIFTv>(               \
           M, N, K, w_stride, rows, nt, nkb, block_n, cpb, a16, A, W, a_s,    \
           w_s, lut, bias, C, stream);                                        \
       return;                                                                \
@@ -3121,25 +3186,34 @@ void dispatch_gemv_stream(int M, int N, int K, int64_t w_stride, int rows,
 #define S103_STREAM_ARGS                                                      \
   M, N, K, w_stride, rows, nt, nkb, block_n, cpb, a16, A, W, a_s, w_s, lut,   \
       bias, C, stream
-#define S103_STREAM_ARM(MSv, PKv, CPLv, CHv)                                  \
+#define S103_STREAM_ARM(MSv, PKv, CPLv, CHv, SHIFTv)                         \
   do {                                                                        \
-    launch_gemv_stream<MSv, 1, T, PKv, false, CPLv, CHv>(S103_STREAM_ARGS);    \
+    launch_gemv_stream<MSv, 1, T, PKv, false, CPLv, CHv, SHIFTv>(              \
+        S103_STREAM_ARGS);                                                    \
     return;                                                                   \
+  } while (0)
+// S115 WP-A: the four non-PK groups get a shift-3 copy (pk keeps the generic
+// division: the M3FAST arm is not on any production path).
+#define S103_STREAM_ARM2(MSv, CPLv, CHv)                                     \
+  do {                                                                       \
+    if (sh8) S103_STREAM_ARM(MSv, false, CPLv, CHv, 3);                      \
+    S103_STREAM_ARM(MSv, false, CPLv, CHv, -1);                              \
   } while (0)
 #define S103_STREAM_ARMSET(MSv, cpl, ch, pk)                                  \
   do {                                                                        \
-    if (cpl == 1 && ch == 1 && !pk) S103_STREAM_ARM(MSv, false, 1, 1);         \
-    if (cpl == 1 && ch >= 4 && !pk) S103_STREAM_ARM(MSv, false, 1, 4);         \
-    if (cpl >= 2 && ch == 1 && !pk) S103_STREAM_ARM(MSv, false, 2, 1);         \
-    if (cpl >= 2 && ch >= 4 && !pk) S103_STREAM_ARM(MSv, false, 2, 4);         \
-    if (cpl == 1 && ch == 1 && pk) S103_STREAM_ARM(MSv, true, 1, 1);           \
-    if (cpl == 1 && ch >= 4 && pk) S103_STREAM_ARM(MSv, true, 1, 4);           \
-    if (cpl >= 2 && ch == 1 && pk) S103_STREAM_ARM(MSv, true, 2, 1);           \
-    if (cpl >= 2 && ch >= 4 && pk) S103_STREAM_ARM(MSv, true, 2, 4);           \
+    if (cpl == 1 && ch == 1 && !pk) S103_STREAM_ARM2(MSv, 1, 1);              \
+    if (cpl == 1 && ch >= 4 && !pk) S103_STREAM_ARM2(MSv, 1, 4);              \
+    if (cpl >= 2 && ch == 1 && !pk) S103_STREAM_ARM2(MSv, 2, 1);              \
+    if (cpl >= 2 && ch >= 4 && !pk) S103_STREAM_ARM2(MSv, 2, 4);              \
+    if (cpl == 1 && ch == 1 && pk) S103_STREAM_ARM(MSv, true, 1, 1, -1);      \
+    if (cpl == 1 && ch >= 4 && pk) S103_STREAM_ARM(MSv, true, 1, 4, -1);      \
+    if (cpl >= 2 && ch == 1 && pk) S103_STREAM_ARM(MSv, true, 2, 1, -1);      \
+    if (cpl >= 2 && ch >= 4 && pk) S103_STREAM_ARM(MSv, true, 2, 4, -1);      \
   } while (0)
   {
     const int ch = gemv_chains();
     const bool pk = gemv_pk_enabled();
+    const bool sh8 = gemv_cpb_shift_enabled() && cpb == 8;
     int cpl = gemv_cpl();
     // LDS gate: the CPL-wide A window must fit; fall back to CPL = 1 if not.
     const size_t need =
@@ -3156,16 +3230,27 @@ void dispatch_gemv_stream(int M, int N, int K, int64_t w_stride, int rows,
     }
   }
 #undef S103_STREAM_ARMSET
+#undef S103_STREAM_ARM2
 #undef S103_STREAM_ARM
 #undef S103_STREAM_ARGS
-  if (M <= 1) VLLM_FP8_EMU_GEMV_STREAM_RW(1, false, false);
-  if (M <= 2) VLLM_FP8_EMU_GEMV_STREAM_RW(2, false, false);
+  // S115 WP-A: shift-3 first, generic division as the fallback.
+  const bool sh8 = gemv_cpb_shift_enabled() && cpb == 8;
+  if (M <= 1) {
+    if (sh8) VLLM_FP8_EMU_GEMV_STREAM_RW(1, false, false, 3);
+    VLLM_FP8_EMU_GEMV_STREAM_RW(1, false, false, -1);
+  }
+  if (M <= 2) {
+    if (sh8) VLLM_FP8_EMU_GEMV_STREAM_RW(2, false, false, 3);
+    VLLM_FP8_EMU_GEMV_STREAM_RW(2, false, false, -1);
+  }
   if (M <= 4) {
     if (gemv_m3fast_enabled() && M == 3)
-      VLLM_FP8_EMU_GEMV_STREAM_RW(3, true, true);
-    VLLM_FP8_EMU_GEMV_STREAM_RW(4, false, false);
+      VLLM_FP8_EMU_GEMV_STREAM_RW(3, true, true, -1);
+    if (sh8) VLLM_FP8_EMU_GEMV_STREAM_RW(4, false, false, 3);
+    VLLM_FP8_EMU_GEMV_STREAM_RW(4, false, false, -1);
   }
-  VLLM_FP8_EMU_GEMV_STREAM_RW(kMsMax, false, false);
+  if (sh8) VLLM_FP8_EMU_GEMV_STREAM_RW(kMsMax, false, false, 3);
+  VLLM_FP8_EMU_GEMV_STREAM_RW(kMsMax, false, false, -1);
 #undef VLLM_FP8_EMU_GEMV_STREAM_RW
 }
 

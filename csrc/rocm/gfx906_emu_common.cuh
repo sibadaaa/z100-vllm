@@ -52,6 +52,16 @@ __device__ __forceinline__ float dot2(uint32_t w2, uint32_t x2, float acc) {
   return __builtin_amdgcn_fdot2(w, x, acc, /*clamp=*/false);
 }
 
+// GEMV scale-block index.  `num` is always non-negative
+// ((s0 >> 4) + c*64 + lane), so once the host has gated cpb == (1 << SHIFT)
+// the division is exactly a shift (bit-identical).  kCpbShift < 0 keeps the
+// generic runtime division; -1 is the default of every template parameter,
+// so non-specialized instantiations compile to today's ISA unchanged.
+__device__ __forceinline__ int gemv_scale_block_idx(int num, int cpb,
+                                                   int kCpbShift) {
+  return kCpbShift >= 0 ? (num >> kCpbShift) : (num / cpb);
+}
+
 // ---------------------------------------------------------------------------
 // fp8 -> fp16 through a 256-entry table
 // ---------------------------------------------------------------------------
