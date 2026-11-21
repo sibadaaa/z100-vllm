@@ -798,6 +798,19 @@ __global__ void w8a16i_gemv_slice2_kernel(
     }                                                                        \
   } while (0)
 
+// S115 WP-C probe: with VLLM_W8A16I2_ACC_DIRECT the 8-dot2 chain is seeded
+// with the accumulator the loop already carried across chunks, so the
+// per-(m, chunk) tail add disappears (8 v_dot2 + 1 v_add -> 8 v_dot2).  The
+// cross-chunk dependency is unchanged; the fp32 rounding groups are not, so
+// this arm is lossy by construction and never shipped.
+#ifdef VLLM_W8A16I2_ACC_DIRECT
+#define S115_ACC_SEED(A) float& l_ = (A)
+#define S115_ACC_FOLD(A) do {} while (0)
+#else
+#define S115_ACC_SEED(A) float l_ = 0.0f
+#define S115_ACC_FOLD(A) (A) += l_
+#endif
+
 // Consume one slice out of LDS slot B; the second argument is the slice start
 // whose W chunks the ring is refilled from (two chunks ahead of this one).
 #define VLLM_W8A16I2_BODY(S0, B, P)                                           \
@@ -830,7 +843,7 @@ __global__ void w8a16i_gemv_slice2_kernel(
               const uint4* __restrict__ ap =                                 \
                   sA2 + (B) * kTotal + m * kA + 2 * ch_;                      \
               const uint4 xa = ap[0], xb = ap[1];                            \
-              float l_ = 0.0f;                                               \
+              S115_ACC_SEED(acc[rr][m]);                                     \
               l_ = vllm::gfx906_emu::dot2(p[0], xa.x, l_);                   \
               l_ = vllm::gfx906_emu::dot2(p[1], xa.y, l_);                   \
               l_ = vllm::gfx906_emu::dot2(p[2], xa.z, l_);                   \
@@ -839,7 +852,7 @@ __global__ void w8a16i_gemv_slice2_kernel(
               l_ = vllm::gfx906_emu::dot2(p[5], xb.y, l_);                   \
               l_ = vllm::gfx906_emu::dot2(p[6], xb.z, l_);                   \
               l_ = vllm::gfx906_emu::dot2(p[7], xb.w, l_);                   \
-              acc[rr][m] += l_;                                              \
+              S115_ACC_FOLD(acc[rr][m]);                                     \
             }                                                                \
           }                                                                  \
         }                                                                    \
