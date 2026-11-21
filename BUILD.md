@@ -239,7 +239,7 @@ bash start.sh status
 | `start.sh restart` | health 200（带编译缓存冷启 215–260 s） |
 | `status` 的 `rocm .so` / `md5` | 指向新产物，md5 与 §4 记录一致 |
 | `status` 的 `policy: FP` | 与变更前一致（只换内核不动 env 时应不变） |
-| `spec=` | `num_speculative_tokens: 2` |
+| `spec=` | `num_speculative_tokens: 3`（S102 起；k=2 是旧值） |
 | API 冒烟 | 中文连贯（见 [README §6.4](README.md#L593)） |
 | decode 逐位 | 涉及输出路径的改动必须比对 md5/贪心流 |
 
@@ -250,7 +250,7 @@ bash start.sh status
 ```bash
 # 1) env 级：改 serve_deploy.sh 的开关行 + restart（不换 .so）
 # 2) 内核级：切回上一稳定 .so + restart
-ln -sfn /home/lyh/z100-vllm/.s97/arms/build_phsr/_rocm_C.abi3.so vllm/_rocm_C.abi3.so
+ln -sfn /home/lyh/z100-vllm/.s113/arms/build_s113/_rocm_C.abi3.so vllm/_rocm_C.abi3.so
 bash start.sh restart
 # 3) 全量：恢复四个扩展的既有指向
 bash tools/dcu/use_stack.sh dtk
@@ -260,10 +260,11 @@ bash tools/dcu/use_stack.sh dtk
 
 | 路径 | md5 | 角色 |
 |---|---|---|
-| `.s99/arms/build_pc/_rocm_C.abi3.so` | `3ccebe80` | 当前生产（S99 PC） |
-| `.s97/arms/build_phsr/_rocm_C.abi3.so` | `adba0acb` | 回滚 1 |
-| `.s93/arms/_rocm_C_dot2.abi3.so` | `7d2ed2a2` | 回滚 2 |
-| `.s91/arms/_rocm_C_kvint8fix.abi3.so` | `5af8b848` | 回滚 3 |
+| `.s115/arms/build_b/_rocm_C.abi3.so` | `c6b33c90` | 当前生产（S115 A+B） |
+| `.s113/arms/build_s113/_rocm_C.abi3.so` | `03d549bd` | 回滚 1（S113 契约修复） |
+| `.s97/arms/build_phsr/_rocm_C.abi3.so` | `adba0acb` | 回滚 2 |
+| `.s93/arms/_rocm_C_dot2.abi3.so` | `7d2ed2a2` | 回滚 3 |
+| `.s91/arms/_rocm_C_kvint8fix.abi3.so` | `5af8b848` | 回滚 4 |
 
 ## 7. 常见故障
 

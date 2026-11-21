@@ -9,14 +9,15 @@
 #     VLLM_DCU_FP8_GEMV_MAX_M=8 bash serve_deploy.sh   # 单次 A/B
 # 回滚 = 去掉/改回对应行 + restart，不改代码、不换 .so（除非该行注明）。
 #
-# 当前采纳栈（2026-11-19，S106）：
+# 当前采纳栈（2026-11-21，S115）：
 #   MTP k=3 + FULL decode graph [1,2,4,8] + int8_per_token_head KV
 #   + prefix cache 16/1632 + S99 int8 per-channel prefill GEMM（MIN_M=1024）
 #   + S53/S58 HIP attention inner + S34 GEMV/AR 栈
 #   + S106 decode int8-KV HIP 内环 TP2 放行（有损数值面已实测签收）
-#   生产 .so：vllm/_rocm_C.abi3.so -> .s99/arms/build_pc（md5 3ccebe80）
-#   回滚点：  .s97/build_phsr（adba0acb）· .s93/_rocm_C_dot2（7d2ed2a2）
-#             · .s91/_rocm_C_kvint8fix（5af8b848）
+#   + S115 GEMV 热循环指令削减：WP-B（EXACT M==MS + full-slice 守卫折叠，编译期）
+#     + WP-A（cpb==8 移位特化，env VLLM_DCU_FP8_GEMV_CPB_SHIFT）
+#   生产 .so：vllm/_rocm_C.abi3.so -> .s115/arms/build_b（md5 c6b33c90）
+#   回滚点：  .s113/arms/build_s113（03d549bd）· .s97/build_phsr（adba0acb）
 #
 # 注意：systemd drop-in 仍带有同值 Environment=（full-graph/g2-ms16/drain），
 # 本文件与之处处同值，因此两种启动路径等价；有 root 后可删 drop-in。
@@ -76,6 +77,9 @@ export VLLM_DCU_FP8_GEMV_M1="${VLLM_DCU_FP8_GEMV_M1:-1}"
 # S89 G2：M=12（MTP verify 形状）走 EXACT 流式臂；内核上限会 clamp 成 8。
 export VLLM_DCU_FP8_GEMV_MAX_M="${VLLM_DCU_FP8_GEMV_MAX_M:-16}"
 export VLLM_DCU_FP8_GEMV_WA="${VLLM_DCU_FP8_GEMV_WA:-1}"            # S41-A1 wholea
+# S115 WP-A：cpb==8 移位特化（G1 逐位一致；kernel M=4 +3.12%，A 边际 +2.49%）。
+# 服务级 A 边际实测 ITL −1.84%（runs/s115-launch/）。回滚 = 默认值改 0 再 restart。
+export VLLM_DCU_FP8_GEMV_CPB_SHIFT="${VLLM_DCU_FP8_GEMV_CPB_SHIFT:-1}"
 export VLLM_DCU_FP16_GEMV_STREAM="${VLLM_DCU_FP16_GEMV_STREAM:-1}"  # S40-B1 lm_head
 # S103 WP-D：M=2..8 的 lm_head 单趟读（同一份权重只读一遍）。
 # 服务级实测：step 58.88 → 57.72 ms（-1.95%），TPOT 15.77 → 15.47。回滚 = 设 0。

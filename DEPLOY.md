@@ -41,7 +41,7 @@ bash stop_tp2_optimal.sh
 
 `stop.sh` 保留为兼容入口（等价 `start.sh stop`）。
 
-## 三、当前采纳栈（2026-11-19，S106）
+## 三、当前采纳栈（2026-11-21，S115）
 
 | 层 | 配置 | 收益 / 说明 |
 |---|---|---|
@@ -53,11 +53,15 @@ bash stop_tp2_optimal.sh
 | attention | HIP inner（decode S53 + prefill S58），3D 门 4096 | 131k kernel 1491→1126 ms |
 | 前缀缓存 | `--prefix-match-unit 16` + mamba checkpoint + retention 1632 | 131k 共享前缀+8k 尾 332.7→44.4 s |
 | GEMV/AR | S34 栈 + S41 wholea + S40 lm_head + S44 混合融合 | S44 配对 +4.25%/+2.81% |
+| GEMV 内环 | **S115：WP-B 编译期**（EXACT M==MS + full-slice 守卫折叠）+ **WP-A env** `VLLM_DCU_FP8_GEMV_CPB_SHIFT=1` | 服务四档 ITL p50：B −2.79/−2.65/−2.52/−1.97%，A 边际再 −1.72/−1.64/−1.55/−1.32%（512/8k/32k/131k，同 prompt 逐字一致）；kernel M=4 308.4→329.5 GB/s（+6.84%）。回滚：A 改 0 + restart，B 需换 `.so` |
 | 调度 | Mamba partial-tail stop = 1（S100b B2 否决） | 保住 n-16 checkpoint，多轮 4.5x |
 
 并发上限：`MAX_SEQS=2`（TP2 上 k>=2 + c=4 的 M=12 批已实测损坏，脚本默认值也是 2）。
 
-策略指纹：`FP 71c3af949b564865`（`journalctl -u z100-vllm-mtp2 | grep "policy: FP"`）。
+策略指纹：`FP 0e9930a9ed6dfc72`（`journalctl -u z100-vllm-mtp2 | grep "policy: FP"`）。
+S115 换装前实测 `2db302e8d8287105`，L2 加 `CPB_SHIFT` 后变成现值——变化来自指纹脚本
+对该 env 的 `@raw` 兜底（它自己会打 `not modelled by this fingerprint`），不是策略回归；
+若要让指纹重新可解释，应把该 knob 登记进 `tools/dcu/dcu_policy_fingerprint.py` 的 `KNOBS`。
 
 ## 四、生产 `.so` 与回滚点
 
@@ -65,17 +69,21 @@ bash stop_tp2_optimal.sh
 
 | 用途 | 路径 | md5 |
 |---|---|---|
-| **生产（S99 PC）** | `.s99/arms/build_pc/_rocm_C.abi3.so` | `3ccebe80` |
-| 回滚 1（S97 phsr） | `.s97/arms/build_phsr/_rocm_C.abi3.so` | `adba0acb` |
-| 回滚 2（S93 dot2） | `.s93/arms/_rocm_C_dot2.abi3.so` | `7d2ed2a2` |
-| 回滚 3（S91 kvint8） | `.s91/arms/_rocm_C_kvint8fix.abi3.so` | `5af8b848` |
+| **生产（S115 A+B）** | `.s115/arms/build_b/_rocm_C.abi3.so` | `c6b33c90` |
+| 回滚 1（S113 契约修复） | `.s113/arms/build_s113/_rocm_C.abi3.so` | `03d549bd` |
+| 回滚 2（S97 phsr） | `.s97/arms/build_phsr/_rocm_C.abi3.so` | `adba0acb` |
+| 回滚 3（S93 dot2） | `.s93/arms/_rocm_C_dot2.abi3.so` | `7d2ed2a2` |
+| 回滚 4（S91 kvint8） | `.s91/arms/_rocm_C_kvint8fix.abi3.so` | `5af8b848` |
 
 切换内核（不改代码）：
 
 ```bash
-ln -sfn /home/lyh/z100-vllm/.s97/arms/build_phsr/_rocm_C.abi3.so vllm/_rocm_C.abi3.so
+ln -sfn /home/lyh/z100-vllm/.s113/arms/build_s113/_rocm_C.abi3.so vllm/_rocm_C.abi3.so
 bash start.sh restart
 ```
+
+**只回 S115 WP-A**（保留 WP-B 内核，不换 `.so`）：把 `serve_deploy.sh` 的
+`VLLM_DCU_FP8_GEMV_CPB_SHIFT` 默认值由 1 改成 0 再 restart。
 
 **重编或新增内核变体**（宿主 relink、编译门禁、符号校验、换装验收）的完整步骤见
 [`BUILD.md`](BUILD.md) §3–§6；本文只负责「用哪个产物」和「怎么切」。
@@ -118,3 +126,4 @@ bash start.sh restart
 | 2026-11-15 | S100b B2 否决（tail stop 保持 1） | `runs/s100b-tailoff/RESULT.md` |
 | 2026-11-17 | S101 生产切 TP=2 | `/mnt/game/tp2test/REPORT-tp2-vs-tp4.md` |
 | 2026-11-17 | S102 TP=2 最优 MTP k=3（capture [1,2,4,8]、retention 1632） | `runs/k-sweep-20261117/RESULT.md`、`runs/tp2-optimal/ADOPT.md` |
+| 2026-11-21 | S115 GEMV 热循环指令削减上线（`.so` → build_b + `CPB_SHIFT=1`） | `runs/s115-launch/`、`docs/design/z100/s115-gemv-hotloop-diet/s115-launch.md` |
