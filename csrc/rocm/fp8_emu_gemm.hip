@@ -988,11 +988,11 @@ __global__ void fp8_emu_gemv_stream_block_kernel(
   constexpr bool kKillAstage = false;
 #endif
 
-#define VLLM_FP8_STREAM_SLICE(S0, B, REFILL)                                 \
+#define VLLM_FP8_STREAM_SLICE(S0, B, REFILL, FULL)                           \
   do {                                                                       \
     const int s0_ = (S0);                                                    \
     const int sl_el_ = min(kSlice, K - s0_);                                 \
-    const int totc_ = sl_el_ >> 4;                                       \
+    const int totc_ = sl_el_ >> 4;                                           \
     const int chunks_ = min(kSliceChunks, totc_ / CPL);                      \
     /* S103 verification: VLLM_GEMV_KILL_ASTAGE removes the per-slice A */   \
     /* staging (the copy into LDS) while keeping the barriers and the MAC */ \
@@ -1061,7 +1061,7 @@ __global__ void fp8_emu_gemv_stream_block_kernel(
         _Pragma("unroll")                                                    \
         for (int c = 0; c < CPL; ++c) {                                      \
           /* Pass c owns chunks [c*64, c*64+64); a partial slice bounds it. */\
-          if (lane >= min(64, totc_ - c * 64)) continue;                     \
+          if (!(FULL) && lane >= min(64, totc_ - c * 64)) continue;          \
           const int kbc = gemv_scale_block_idx(                              \
               (s0_ >> 4) + c * 64 + lane, cpb, kCpbShift);                   \
           uint32_t p[8];                                                     \
@@ -1096,33 +1096,33 @@ __global__ void fp8_emu_gemv_stream_block_kernel(
   int s0 = 0;
   if (PF >= 4) {
     for (; s0 + 4 * kSlice <= K; s0 += 4 * kSlice) {
-      VLLM_FP8_STREAM_SLICE(s0, 0, s0 + 4 * kSlice);
-      VLLM_FP8_STREAM_SLICE(s0 + kSlice, 1, s0 + 5 * kSlice);
-      VLLM_FP8_STREAM_SLICE(s0 + 2 * kSlice, 2, s0 + 6 * kSlice);
-      VLLM_FP8_STREAM_SLICE(s0 + 3 * kSlice, 3, s0 + 7 * kSlice);
+      VLLM_FP8_STREAM_SLICE(s0, 0, s0 + 4 * kSlice, true);
+      VLLM_FP8_STREAM_SLICE(s0 + kSlice, 1, s0 + 5 * kSlice, true);
+      VLLM_FP8_STREAM_SLICE(s0 + 2 * kSlice, 2, s0 + 6 * kSlice, true);
+      VLLM_FP8_STREAM_SLICE(s0 + 3 * kSlice, 3, s0 + 7 * kSlice, true);
     }
     if (s0 < K) {
-      VLLM_FP8_STREAM_SLICE(s0, 0, s0 + 4 * kSlice);
+      VLLM_FP8_STREAM_SLICE(s0, 0, s0 + 4 * kSlice, false);
       s0 += kSlice;
       if (s0 < K) {
-        VLLM_FP8_STREAM_SLICE(s0, 1, s0 + 4 * kSlice);
+        VLLM_FP8_STREAM_SLICE(s0, 1, s0 + 4 * kSlice, false);
         s0 += kSlice;
         if (s0 < K) {
-          VLLM_FP8_STREAM_SLICE(s0, 2, s0 + 4 * kSlice);
+          VLLM_FP8_STREAM_SLICE(s0, 2, s0 + 4 * kSlice, false);
           s0 += kSlice;
-          if (s0 < K) VLLM_FP8_STREAM_SLICE(s0, 3, s0 + 4 * kSlice);
+          if (s0 < K) VLLM_FP8_STREAM_SLICE(s0, 3, s0 + 4 * kSlice, false);
         }
       }
     }
   } else {
     for (; s0 + 2 * kSlice <= K; s0 += 2 * kSlice) {
-      VLLM_FP8_STREAM_SLICE(s0, 0, s0 + 2 * kSlice);
-      VLLM_FP8_STREAM_SLICE(s0 + kSlice, 1, s0 + 3 * kSlice);
+      VLLM_FP8_STREAM_SLICE(s0, 0, s0 + 2 * kSlice, true);
+      VLLM_FP8_STREAM_SLICE(s0 + kSlice, 1, s0 + 3 * kSlice, true);
     }
     if (s0 < K) {
-      VLLM_FP8_STREAM_SLICE(s0, 0, s0 + 2 * kSlice);
+      VLLM_FP8_STREAM_SLICE(s0, 0, s0 + 2 * kSlice, false);
       s0 += kSlice;
-      if (s0 < K) VLLM_FP8_STREAM_SLICE(s0, 1, s0 + 2 * kSlice);
+      if (s0 < K) VLLM_FP8_STREAM_SLICE(s0, 1, s0 + 2 * kSlice, false);
     }
   }
 #undef VLLM_FP8_STREAM_SLICE
@@ -1257,11 +1257,11 @@ __global__ void fp8_emu_gemv_stream_m1_kernel(
     }
   }
 
-#define VLLM_FP8_STREAM_M1_SLICE(S0, B, REFILL)                              \
+#define VLLM_FP8_STREAM_M1_SLICE(S0, B, REFILL, FULL)                        \
   do {                                                                       \
     const int s0_ = (S0);                                                    \
     const int sl_el_ = min(kSlice, Kend - s0_);                              \
-    const int totc_ = sl_el_ >> 4;                                       \
+    const int totc_ = sl_el_ >> 4;                                           \
     const int chunks_ = min(kSliceChunks, totc_ / CPL);                      \
     /* A is one fp16 row: copy this slice's uint4s, no M loop. */            \
     const int full_ = sl_el_ >> 3;                                           \
@@ -1296,7 +1296,7 @@ __global__ void fp8_emu_gemv_stream_m1_kernel(
         _Pragma("unroll")                                                    \
         for (int c = 0; c < CPL; ++c) {                                      \
           /* Pass c owns chunks [c*64, c*64+64); a partial slice bounds it. */\
-          if (lane >= min(64, totc_ - c * 64)) continue;                     \
+          if (!(FULL) && lane >= min(64, totc_ - c * 64)) continue;          \
           uint32_t p[8];                                                     \
           VLLM_GEMV_LUT_WIDEN(sl, vvc[c], p);                                \
           const uint4* __restrict__ ap = reinterpret_cast<const uint4*>(     \
@@ -1320,33 +1320,33 @@ __global__ void fp8_emu_gemv_stream_m1_kernel(
     // (buffers fill k0-relative, so the tail below keeps literal subscripts
     // for every split-K segment offset too).
     for (; s0 + 4 * kSlice <= Kend; s0 += 4 * kSlice) {
-      VLLM_FP8_STREAM_M1_SLICE(s0, 0, s0 + 4 * kSlice);
-      VLLM_FP8_STREAM_M1_SLICE(s0 + kSlice, 1, s0 + 5 * kSlice);
-      VLLM_FP8_STREAM_M1_SLICE(s0 + 2 * kSlice, 2, s0 + 6 * kSlice);
-      VLLM_FP8_STREAM_M1_SLICE(s0 + 3 * kSlice, 3, s0 + 7 * kSlice);
+      VLLM_FP8_STREAM_M1_SLICE(s0, 0, s0 + 4 * kSlice, true);
+      VLLM_FP8_STREAM_M1_SLICE(s0 + kSlice, 1, s0 + 5 * kSlice, true);
+      VLLM_FP8_STREAM_M1_SLICE(s0 + 2 * kSlice, 2, s0 + 6 * kSlice, true);
+      VLLM_FP8_STREAM_M1_SLICE(s0 + 3 * kSlice, 3, s0 + 7 * kSlice, true);
     }
     if (s0 < Kend) {
-      VLLM_FP8_STREAM_M1_SLICE(s0, 0, s0 + 4 * kSlice);
+      VLLM_FP8_STREAM_M1_SLICE(s0, 0, s0 + 4 * kSlice, false);
       s0 += kSlice;
       if (s0 < Kend) {
-        VLLM_FP8_STREAM_M1_SLICE(s0, 1, s0 + 4 * kSlice);
+        VLLM_FP8_STREAM_M1_SLICE(s0, 1, s0 + 4 * kSlice, false);
         s0 += kSlice;
         if (s0 < Kend) {
-          VLLM_FP8_STREAM_M1_SLICE(s0, 2, s0 + 4 * kSlice);
+          VLLM_FP8_STREAM_M1_SLICE(s0, 2, s0 + 4 * kSlice, false);
           s0 += kSlice;
-          if (s0 < Kend) VLLM_FP8_STREAM_M1_SLICE(s0, 3, s0 + 4 * kSlice);
+          if (s0 < Kend) VLLM_FP8_STREAM_M1_SLICE(s0, 3, s0 + 4 * kSlice, false);
         }
       }
     }
   } else {
     for (; s0 + 2 * kSlice <= Kend; s0 += 2 * kSlice) {
-      VLLM_FP8_STREAM_M1_SLICE(s0, 0, s0 + 2 * kSlice);
-      VLLM_FP8_STREAM_M1_SLICE(s0 + kSlice, 1, s0 + 3 * kSlice);
+      VLLM_FP8_STREAM_M1_SLICE(s0, 0, s0 + 2 * kSlice, true);
+      VLLM_FP8_STREAM_M1_SLICE(s0 + kSlice, 1, s0 + 3 * kSlice, true);
     }
     if (s0 < Kend) {
-      VLLM_FP8_STREAM_M1_SLICE(s0, 0, s0 + 2 * kSlice);
+      VLLM_FP8_STREAM_M1_SLICE(s0, 0, s0 + 2 * kSlice, false);
       s0 += kSlice;
-      if (s0 < Kend) VLLM_FP8_STREAM_M1_SLICE(s0, 1, s0 + 2 * kSlice);
+      if (s0 < Kend) VLLM_FP8_STREAM_M1_SLICE(s0, 1, s0 + 2 * kSlice, false);
     }
   }
 #undef VLLM_FP8_STREAM_M1_SLICE
@@ -1758,7 +1758,7 @@ __global__ void fp8_emu_gemv_wholea_m1_kernel(
   // One slice body: consume pf[B] (slice S0's chunks), refill pf[B] with slice
   // REFILL.  Identical arithmetic to VLLM_FP8_STREAM_M1_SLICE -- the only
   // difference is where the A fp16 values come from (staged whole row).
-#define VLLM_FP8_WHOLEA_M1_SLICE(S0, B, REFILL)                              \
+#define VLLM_FP8_WHOLEA_M1_SLICE(S0, B, REFILL, FULL)                        \
   do {                                                                       \
     const int s0_ = (S0);                                                    \
     const int totc_ = (K - s0_) >> 4;                                    \
@@ -1788,7 +1788,7 @@ __global__ void fp8_emu_gemv_wholea_m1_kernel(
         _Pragma("unroll")                                                    \
         for (int c = 0; c < CPL; ++c) {                                      \
           /* Pass c owns chunks [c*64, c*64+64); a partial slice bounds it. */\
-          if (lane >= min(64, totc_ - c * 64)) continue;                     \
+          if (!(FULL) && lane >= min(64, totc_ - c * 64)) continue;          \
           uint32_t p[8];                                                     \
           VLLM_GEMV_LUT_WIDEN(sl, vvc[c], p);                                \
           const uint4* __restrict__ ap = reinterpret_cast<const uint4*>(     \
@@ -1809,19 +1809,19 @@ __global__ void fp8_emu_gemv_wholea_m1_kernel(
   // on entry to a body: pf[B] holds slice S0 iff (S0 / kSlice) % kPf==B.
   int s0 = 0;
   for (; s0 + kPf * kSlice <= K; s0 += kPf * kSlice) {
-    VLLM_FP8_WHOLEA_M1_SLICE(s0, 0, s0 + kPf * kSlice);
-    VLLM_FP8_WHOLEA_M1_SLICE(s0 + kSlice, 1,
-                             s0 + (kPf + 1) * kSlice);
-    VLLM_FP8_WHOLEA_M1_SLICE(s0 + 2 * kSlice, 2,
-                             s0 + (kPf + 2) * kSlice);
+    VLLM_FP8_WHOLEA_M1_SLICE(s0, 0, s0 + kPf * kSlice, true);
+    VLLM_FP8_WHOLEA_M1_SLICE(s0 + kSlice, 1, s0 + (kPf + 1) * kSlice,
+                             true);
+    VLLM_FP8_WHOLEA_M1_SLICE(s0 + 2 * kSlice, 2, s0 + (kPf + 2) * kSlice,
+                             true);
   }
   if (s0 < K) {
-    VLLM_FP8_WHOLEA_M1_SLICE(s0, 0, s0 + kPf * kSlice);
+    VLLM_FP8_WHOLEA_M1_SLICE(s0, 0, s0 + kPf * kSlice, false);
     s0 += kSlice;
     if (s0 < K) {
-      VLLM_FP8_WHOLEA_M1_SLICE(s0, 1, s0 + kPf * kSlice);
+      VLLM_FP8_WHOLEA_M1_SLICE(s0, 1, s0 + kPf * kSlice, false);
       s0 += kSlice;
-      if (s0 < K) VLLM_FP8_WHOLEA_M1_SLICE(s0, 2, s0 + kPf * kSlice);
+      if (s0 < K) VLLM_FP8_WHOLEA_M1_SLICE(s0, 2, s0 + kPf * kSlice, false);
     }
   }
 #undef VLLM_FP8_WHOLEA_M1_SLICE
@@ -3190,19 +3190,33 @@ void dispatch_gemv_stream(int M, int N, int K, int64_t w_stride, int rows,
         S103_STREAM_ARGS);                                                    \
     return;                                                                   \
   } while (0)
-// S115 WP-A: the four non-PK groups get a shift-3 copy (pk keeps the generic
+#define S103_STREAM_ARMEX(MSv, PKv, CPLv, CHv, SHIFTv)                       \
+  do {                                                                        \
+    launch_gemv_stream<MSv, 1, T, PKv, true, CPLv, CHv, SHIFTv>(               \
+        S103_STREAM_ARGS);                                                    \
+    return;                                                                   \
+  } while (0)
+// S115 WP-A: every non-PK group gets a shift-3 copy (pk keeps the generic
 // division: the M3FAST arm is not on any production path).
-#define S103_STREAM_ARM2(MSv, CPLv, CHv)                                     \
+// S115 WP-B: when the runtime M equals the instantiated slot (M == MSv) the
+// `m < M` guard and the `EXACT ? MS : M` row count are constants, so an
+// EXACT arm is tried first; M != MSv keeps the guarded arm.
+#define S103_STREAM_ARMSET2(MSv, CPLv, CHv)                                  \
   do {                                                                       \
+    if (exact) {                                                             \
+      if (sh8) S103_STREAM_ARMEX(MSv, false, CPLv, CHv, 3);                  \
+      S103_STREAM_ARMEX(MSv, false, CPLv, CHv, -1);                          \
+    }                                                                        \
     if (sh8) S103_STREAM_ARM(MSv, false, CPLv, CHv, 3);                      \
     S103_STREAM_ARM(MSv, false, CPLv, CHv, -1);                              \
   } while (0)
 #define S103_STREAM_ARMSET(MSv, cpl, ch, pk)                                  \
   do {                                                                        \
-    if (cpl == 1 && ch == 1 && !pk) S103_STREAM_ARM2(MSv, 1, 1);              \
-    if (cpl == 1 && ch >= 4 && !pk) S103_STREAM_ARM2(MSv, 1, 4);              \
-    if (cpl >= 2 && ch == 1 && !pk) S103_STREAM_ARM2(MSv, 2, 1);              \
-    if (cpl >= 2 && ch >= 4 && !pk) S103_STREAM_ARM2(MSv, 2, 4);              \
+    const bool exact = (M == MSv);                                            \
+    if (cpl == 1 && ch == 1 && !pk) S103_STREAM_ARMSET2(MSv, 1, 1);           \
+    if (cpl == 1 && ch >= 4 && !pk) S103_STREAM_ARMSET2(MSv, 1, 4);           \
+    if (cpl >= 2 && ch == 1 && !pk) S103_STREAM_ARMSET2(MSv, 2, 1);           \
+    if (cpl >= 2 && ch >= 4 && !pk) S103_STREAM_ARMSET2(MSv, 2, 4);           \
     if (cpl == 1 && ch == 1 && pk) S103_STREAM_ARM(MSv, true, 1, 1, -1);      \
     if (cpl == 1 && ch >= 4 && pk) S103_STREAM_ARM(MSv, true, 1, 4, -1);      \
     if (cpl >= 2 && ch == 1 && pk) S103_STREAM_ARM(MSv, true, 2, 1, -1);      \
@@ -3228,11 +3242,31 @@ void dispatch_gemv_stream(int M, int N, int K, int64_t w_stride, int rows,
     }
   }
 #undef S103_STREAM_ARMSET
-#undef S103_STREAM_ARM2
+#undef S103_STREAM_ARMSET2
+#undef S103_STREAM_ARMEX
 #undef S103_STREAM_ARM
 #undef S103_STREAM_ARGS
   // S115 WP-A: shift-3 first, generic division as the fallback.
+  // S115 WP-B: the production geometry is RW = 1 with CPL = CH = 1, PK off, so
+  // the ARMSET above is not entered; M == MSv is specialised here instead (one
+  // instantiation per dtype/shift, the guard and the row count go constant).
+#define S115_EXACT_RW1(MSv, SHIFTv)                                          \
+  do {                                                                       \
+    launch_gemv_stream<MSv, 1, T, false, true, 1, 1, SHIFTv>(                 \
+        M, N, K, w_stride, rows, nt, nkb, block_n, cpb, a16, A, W, a_s, w_s,  \
+        lut, bias, C, stream);                                               \
+    return;                                                                  \
+  } while (0)
   const bool sh8 = gemv_cpb_shift_enabled() && cpb == 8;
+  if (rw <= 1 && M == 4) {
+    if (sh8) S115_EXACT_RW1(4, 3);
+    S115_EXACT_RW1(4, -1);
+  }
+  if (rw <= 1 && M == kMsMax) {
+    if (sh8) S115_EXACT_RW1(kMsMax, 3);
+    S115_EXACT_RW1(kMsMax, -1);
+  }
+#undef S115_EXACT_RW1
   if (M <= 1) {
     if (sh8) VLLM_FP8_EMU_GEMV_STREAM_RW(1, false, false, 3);
     VLLM_FP8_EMU_GEMV_STREAM_RW(1, false, false, -1);
