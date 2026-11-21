@@ -939,3 +939,174 @@ def test_v1_unified_attention_capture_trip_count_contract(monkeypatch):
 
     ref = _reference_decode(q, k, v, block_table, seqused_k, q.shape[2] ** -0.5)
     torch.testing.assert_close(got, ref.to(got.dtype), rtol=1e-3, atol=1e-3)
+
+
+# ---- S114: decode segment workspace dtype ----------------------------------
+# The decode split-KV path writes per-segment partial outputs into a
+# capacity-sized workspace that reduce_segments reads back once per forward.
+# VLLM_GFX906_ATTN_DECODE_SEGM_FP16 halves that round trip; these tests pin the
+# contract that makes the arm safe: both producers and the reduce follow the
+# BUFFER dtype, the fp16 arm keeps the HIP inner loop, and the fp16 rounding
+# stays inside the WP2 tolerance against an fp32 reference.
+
+
+def _run_decode_dispatch_dtype(q, k, v, out, cu_seqlens_q, seqused_k,
+                               block_table, max_seqlen_k, capacity, segm_dtype,
+                               segm_override=None):
+    """Real dispatch with a NaN-prefilled capacity-sized workspace."""
+    segm = segm_override
+    if segm is None:
+        segm = torch.full(
+            (q.shape[0], q.shape[1], capacity, q.shape[2]),
+            float("nan"),
+            dtype=segm_dtype,
+            device=q.device,
+        )
+    segm_max = torch.full(
+        (q.shape[0], q.shape[1], capacity), float("nan"),
+        dtype=torch.float32, device=q.device,
+    )
+    segm_expsum = torch.full_like(segm_max, float("nan"))
+    unified_attn.unified_attention(
+        q=q,
+        k=k,
+        v=v,
+        out=out,
+        cu_seqlens_q=cu_seqlens_q,
+        max_seqlen_q=1,
+        seqused_k=seqused_k,
+        max_seqlen_k=max_seqlen_k,
+        softmax_scale=q.shape[2] ** -0.5,
+        causal=True,
+        window_size=(-1, -1),
+        block_table=block_table,
+        softcap=0.0,
+        q_descale=None,
+        k_descale=None,
+        v_descale=None,
+        seq_threshold_3D=32,
+        num_par_softmax_segments=capacity,
+        softmax_segm_output=segm,
+        softmax_segm_max=segm_max,
+        softmax_segm_expsum=segm_expsum,
+    )
+    return out.clone()
+
+
+@pytest.mark.skipif(not _is_gfx906(), reason="gfx906-specific Triton path")
+@pytest.mark.parametrize("segm_dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize("active_segments", [16, 128, 256])
+@pytest.mark.parametrize("hip_inner", [False, True])
+@torch.inference_mode()
+def test_v1_unified_attention_decode_segm_dtype_contract(
+    monkeypatch, segm_dtype, active_segments, hip_inner
+):
+    """S114 WP-3: both producers and the reduce follow the buffer dtype.
+
+    The workspace is NaN-prefilled and capacity-sized while the launch uses a
+    smaller ACTIVE segment count, so a mis-sized store (fp32 values written
+    with fp16 addressing, or the reverse) shows up as NaN in the final output
+    instead of a near miss.
+    """
+    if hip_inner and not hasattr(torch.ops._rocm_C, "gfx906_attnd_decode_inner"):
+        pytest.skip("HIP decode inner loop not built in this .so")
+    torch.manual_seed(0)
+    device, dtype = "cuda", torch.float16
+    kv_len, block_size, capacity = 4096, 16, 256
+    q, k, v, out, cu_seqlens_q, seqused_k, block_table = _decode_case_inputs(
+        device, dtype, kv_len, block_size
+    )
+
+    monkeypatch.setattr(unified_attn, "GFX906_MAX_DECODE_SEGMENTS", capacity)
+    monkeypatch.setattr(unified_attn, "GFX906_DECODE_SEGMENTS", active_segments)
+    monkeypatch.setattr(
+        unified_attn, "GFX906_DECODE_BLOCK_M_OVERRIDE", 16 if hip_inner else 0
+    )
+    monkeypatch.setattr(
+        unified_attn, "GFX906_DECODE_SEGM_FP16", segm_dtype == torch.float16
+    )
+    monkeypatch.setattr(
+        unified_attn, "gfx906_decode_segm_dtype",
+        lambda: segm_dtype,
+    )
+    monkeypatch.setenv(
+        "VLLM_GFX906_ATTN_DECODE_HIP_INNER", "1" if hip_inner else "0"
+    )
+
+    hits_3d: list = []
+    hits_2d: list = []
+    monkeypatch.setattr(
+        unified_attn,
+        "kernel_unified_attention_3d",
+        _KernelSpy(unified_attn.kernel_unified_attention_3d, hits_3d),
+    )
+    monkeypatch.setattr(
+        unified_attn,
+        "kernel_unified_attention_2d",
+        _KernelSpy(unified_attn.kernel_unified_attention_2d, hits_2d),
+    )
+
+    got = _run_decode_dispatch_dtype(
+        q, k, v, out, cu_seqlens_q, seqused_k, block_table, kv_len, capacity,
+        segm_dtype,
+    )
+    assert not hits_2d
+    if hip_inner:
+        # The fp16 arm must keep the HIP inner loop instead of silently
+        # dropping to the ~2x slower Triton 3D producer (the S114 gate
+        # relaxation this test guards).
+        assert not hits_3d, "HIP inner arm fell back to the Triton 3D producer"
+    else:
+        assert len(hits_3d) == 1
+
+    ref = _reference_decode(q, k, v, block_table, seqused_k, q.shape[2] ** -0.5)
+    torch.testing.assert_close(got, ref.to(got.dtype), rtol=1e-3, atol=1e-3)
+
+
+@pytest.mark.skipif(not _is_gfx906(), reason="gfx906-specific Triton path")
+@pytest.mark.parametrize("hip_inner", [False, True])
+@torch.inference_mode()
+def test_v1_unified_attention_decode_segm_fp16_actually_narrows(
+    monkeypatch, hip_inner
+):
+    """S114 WP-3: the knob must reach the workspace, and it must stay accurate.
+
+    Guards two regressions at once: a knob that is read but not applied (the
+    fp16 arm would then be bit-identical to the fp32 arm) and a store/reduce
+    path that silently widens to fp32 (same symptom). The fp16 rounding itself
+    must stay inside the WP2 tolerance of the fp32 workspace.
+    """
+    if hip_inner and not hasattr(torch.ops._rocm_C, "gfx906_attnd_decode_inner"):
+        pytest.skip("HIP decode inner loop not built in this .so")
+    torch.manual_seed(0)
+    device, dtype = "cuda", torch.float16
+    kv_len, block_size, capacity = 4096, 16, 256
+
+    q, k, v, out, cu, seq, bt = _decode_case_inputs(
+        device, dtype, kv_len, block_size
+    )
+
+    def run(segm_dtype):
+        monkeypatch.setattr(unified_attn, "GFX906_MAX_DECODE_SEGMENTS", capacity)
+        monkeypatch.setattr(unified_attn, "GFX906_DECODE_SEGMENTS", 128)
+        monkeypatch.setattr(
+            unified_attn, "GFX906_DECODE_BLOCK_M_OVERRIDE", 16 if hip_inner else 0
+        )
+        monkeypatch.setattr(
+            unified_attn, "GFX906_DECODE_SEGM_FP16", segm_dtype == torch.float16
+        )
+        monkeypatch.setenv(
+            "VLLM_GFX906_ATTN_DECODE_HIP_INNER", "1" if hip_inner else "0"
+        )
+        return _run_decode_dispatch_dtype(
+            q, k, v, out, cu, seq, bt, kv_len, capacity, segm_dtype
+        )
+
+    got32 = run(torch.float32)
+    got16 = run(torch.float16)
+    assert not torch.equal(got32, got16), (
+        "the fp16 workspace arm is bit-identical to the fp32 arm; the dtype "
+        "knob is not reaching the producer/reduce path"
+    )
+    d = (got32.float() - got16.float()).abs()
+    assert float(d.max()) <= 1e-3, f"fp16 workspace |d|={float(d.max()):.3g}"

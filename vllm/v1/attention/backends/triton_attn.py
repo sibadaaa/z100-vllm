@@ -41,6 +41,7 @@ from vllm.v1.attention.ops.triton_reshape_and_cache_flash import (
     triton_reshape_and_cache_flash_per_token_head_quant,
 )
 from vllm.v1.attention.ops.triton_unified_attention import (
+    gfx906_decode_segm_dtype,
     gfx906_decode_segments_capacity,
     unified_attention,
 )
@@ -181,6 +182,10 @@ class TritonAttentionMetadataBuilder(AttentionMetadataBuilder[TritonAttentionMet
                 self.vllm_config.scheduler_config.max_num_seqs * (spec_tokens + 1),
             )
         headdim_padded = next_power_of_2(self.headdim)
+        # S114 WP-3: the decode/verify split-KV path re-reads this workspace
+        # once per forward in reduce_segments, so its dtype is a traffic knob
+        # (VLLM_GFX906_ATTN_DECODE_SEGM_FP16); max/expsum stay fp32.
+        segm_dtype = gfx906_decode_segm_dtype()
         self.softmax_segm_output = torch.empty(
             (
                 segm_rows,
@@ -188,7 +193,7 @@ class TritonAttentionMetadataBuilder(AttentionMetadataBuilder[TritonAttentionMet
                 self.num_par_softmax_segments,
                 headdim_padded,
             ),
-            dtype=torch.float32,
+            dtype=segm_dtype,
             device=device,
         )
         self.softmax_segm_max = torch.empty(

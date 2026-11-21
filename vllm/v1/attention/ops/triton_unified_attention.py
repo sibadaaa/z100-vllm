@@ -133,6 +133,23 @@ GFX906_PREFILL_SEGM_FP16 = os.getenv(
     "VLLM_GFX906_ATTN_PREFILL_SEGM_FP16", "0"
 ).lower() in {"1", "true", "yes", "on"}
 
+# S114 WP-3: fp16 segment workspace for the decode/verify split-KV path. The
+# decode segment round trip (producer write + reduce read of
+# [rows, num_query_heads, segments, head]) dominates decode attention traffic
+# below mid context: with the shipped TP2 shape (12 q heads/rank, 256-segment
+# capacity) it is 6 MiB at rows=1 and 24 MiB at rows=4 against 2-16 MiB of KV
+# scan at 2k-16k. Halving it is a 13-37% traffic cut at ctx 2k-16k
+# (.s114/segm_math_tp2.py). segm_max/segm_expsum stay fp32 (log-sum-exp
+# statistics); the producers and reduce_segments both follow the buffer dtype,
+# and the HIP inner loops already carry a `segm_fp16` store path (S56 WP2).
+# Acceptance gate: fp32-buffer reference |d| <= 1e-3 -- the merge weights
+# cancel the expsum factor, so the fp16 rounding lands on the same order as
+# the final fp16 output cast. Default off = bit-identical to the fp32
+# workspace.
+GFX906_DECODE_SEGM_FP16 = os.getenv(
+    "VLLM_GFX906_ATTN_DECODE_SEGM_FP16", "0"
+).lower() in {"1", "true", "yes", "on"}
+
 # S24 L3.1 decode/verify scheduling overrides (0 = module heuristic).  The
 # kernel-level scan (.s24/probes/l31_verify_scan.py, 180 rows, service down)
 # measured the shipped heuristics at 15-16 GB/s logical KV bandwidth on the
@@ -455,6 +472,19 @@ def _kvint8_inner_gate(
 def gfx906_decode_segments_capacity() -> int:
     """Segment-buffer capacity the backend should allocate on this platform."""
     return GFX906_MAX_DECODE_SEGMENTS if _gfx906_sched_tuning_enabled() else 0
+
+
+def gfx906_decode_segm_dtype() -> torch.dtype:
+    """Dtype of the decode segment output workspace (S114 WP-3).
+
+    Only the gfx906 split-KV scheduling sizes the decode workspace by a
+    capacity policy; every other platform keeps the historical fp32 workspace
+    regardless of the knob. Only the partial-output rows are halved; the
+    log-sum-exp statistics (segm_max / segm_expsum) stay fp32 in every arm.
+    """
+    if GFX906_DECODE_SEGM_FP16 and _gfx906_sched_tuning_enabled():
+        return torch.float16
+    return torch.float32
 
 
 def _decode_num_warps(head_size: int, max_seqlen_k: int) -> int:
@@ -2680,7 +2710,10 @@ def unified_attention(
             and block_table.dtype == torch.int32
             and seqused_k.dtype == torch.int32
             and cu_seqlens_q.dtype == torch.int32
-            and softmax_segm_output.dtype == torch.float32
+            # S114 WP-3: the kernel sniffs the workspace dtype and has an fp16
+            # store path (S56 WP2), so the fp16 decode arm keeps the inner
+            # loop instead of falling back to the Triton 3D producer.
+            and softmax_segm_output.dtype in (torch.float32, torch.float16)
             and softmax_segm_output.stride(3) == 1
             and softmax_segm_output.stride(2) == head_size
             and not is_batch_invariant
