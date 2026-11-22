@@ -136,6 +136,15 @@ capture `[1,2,4,8]`），control 是现役 `.so`（4 reps）、arm 是
 | down_proj（K=17408）会拖尾 | 它确实最慢（24.5 GB/s @M=16），但那是 tile 太小导致的串行，不是 K 长 | 拆 M≤8 时它收益最大（24.5 → 76.4 GB/s） |
 | 修到 150/300 GB/s → C=8 355/477 tok/s | 本轮未达成 150；拆 M≤8 在 M=32 只 1.11× | C=8 的 300 门**本轮未过** |
 
+## 4b. 既有测试
+
+`tests/platforms/test_hygon_dtk.py`（56 passed / 1 failed）在**未改动的
+主工作区代码**上跑，`test_should_custom_ar_dcu_pcie_branch` 的失败是环境性的
+（`CustomAllreduce` 没有 `_ptr`，本机 `VLLM_DCU_CUSTOM_AR_ALLOC=finegrained`
+下走的是另一条分支），与本刀无关；`tests/kernels/attention/test_rocm_aiter_unified_attn.py`
+在收集阶段就 ImportError（`MAX_3D_QUERY_LEN` 在 S119 前的树上不存在），也是既有状态。
+本刀的 G1（49/49 sha256）比这些用例更直接地覆盖了所改代码路径。
+
 ## 5. 环境还原（已核验）
 
 ```text
