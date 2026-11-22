@@ -408,6 +408,15 @@ KNOBS: list[dict] = [
         note="rows/block override for the slice stream kernel; 0=auto",
     ),
     dict(
+        name="VLLM_DCU_FP8_GEMV_ROWS_HI",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:3011",
+        post="cxx_flag",
+        note="S117 WP1: apply GEMV_STREAM_ROWS only to M<=4; M=5..8 uses the "
+             "auto rows=8 geometry (bit-identical, -14% at M=8)",
+    ),
+    dict(
         name="VLLM_DCU_FP8_GEMV_M1",
         kind="cxx_int",
         default=0,
@@ -2101,6 +2110,17 @@ def _selftest() -> int:
             "FP8_GEMV_STREAM_ROWS=12 -> 0 (only 4/8/16/32/64)",
         )
         with_env(VLLM_DCU_FP8_GEMV_STREAM_ROWS=None)
+        rows_hi = with_env(VLLM_DCU_FP8_GEMV_ROWS_HI="1")
+        check(
+            effective(rows_hi, "VLLM_DCU_FP8_GEMV_ROWS_HI") is True,
+            "FP8_GEMV_ROWS_HI=1 -> True",
+        )
+        with_env(VLLM_DCU_FP8_GEMV_ROWS_HI=None)
+        check(
+            effective(with_env(VLLM_DCU_FP8_GEMV_ROWS_HI=None),
+                      "VLLM_DCU_FP8_GEMV_ROWS_HI") is False,
+            "FP8_GEMV_ROWS_HI unset -> False",
+        )
         rows_ok = with_env(VLLM_DCU_FP8_GEMV_STREAM_ROWS="16")
         check(
             effective(rows_ok, "VLLM_DCU_FP8_GEMV_STREAM_ROWS") == 16,

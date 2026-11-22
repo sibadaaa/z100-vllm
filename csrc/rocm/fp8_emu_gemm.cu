@@ -3008,6 +3008,16 @@ int stream_rows_override() {
   return v;
 }
 
+// S117 WP1: split the rows override by M.  Default off, so the shipped
+// geometry is unchanged until the service A/B accepts it.
+int gemv_rows_hi_enabled() {
+  static const bool on = []() {
+    const char* e = std::getenv("VLLM_DCU_FP8_GEMV_ROWS_HI");
+    return e != nullptr && std::atoi(e) != 0;
+  }();
+  return on;
+}
+
 // Streaming path available *and* its geometry chosen.  Returns 0 = none,
 // 1 = variant 1, 2 = variant 2.
 //
@@ -3075,8 +3085,16 @@ int stream_block_select(int M, int N, int K, int64_t w_stride, int nkb,
   // block never straddles a w_s row.  Block size follows rows (one warp per
   // 8 rows, capped at 512 threads), so rows/nwarp is exact for the kernel's
   // per-warp W pipeline.
+  // S117 WP1: the rows override (VLLM_DCU_FP8_GEMV_STREAM_ROWS, the S34-WP3
+  // TP=2 tuning) only applies to the single-stream shapes it was fitted on.
+  // On the TP=4 shards M = 5..8 is faster with the auto rule's rows=8 (one
+  // weight pass over fewer, wider blocks): probe 43.48 -> 38.53 ms/step at
+  // M=8, +11.4%, bit-identical output.  M <= 4 keeps rows=4, where it is
+  // still the best geometry (M=4: 23.55 vs 25.06 ms/step).
   const int rows_ov = stream_rows_override();
-  if (rows_ov != 0 && (block_n % rows_ov) == 0) {
+  const bool rows_ov_applies = rows_ov != 0 && (block_n % rows_ov) == 0 &&
+                               (!gemv_rows_hi_enabled() || M <= 4);
+  if (rows_ov_applies) {
     rows = rows_ov;
     nt = rows_ov >= 8 ? 512 : rows_ov * 64;
     return 1;
