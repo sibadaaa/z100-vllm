@@ -68,11 +68,15 @@ bash stop_tp2_optimal.sh
 `ms2.conf` 已不再设置 `MAX_SEQS`——drop-in 的 `Environment=` 先于脚本默认值生效，
 留着它会用 2 压掉 TP4 的 8。
 
-策略指纹：`FP 4c4a46014ab29fa9`（`journalctl -u z100-vllm-mtp2 | grep "policy: FP"`）。
-S118 之后的六个相关 KNOB 全部可解释、无一走 `@raw`：
-`MAX_SEQS=8`、`CAPTURE_SIZES=1,2,4,8,16,32`（argv 派生，非 env）、
-`VLLM_DCU_FP8_GEMV_CPB_SHIFT=1`（S115 欠账已补进 `KNOBS`）、
-`ROWS_HI=1`、`SPLIT=1`、`SPLIT_MAX_M=16`；`CPB_SHIFT` 的 `@raw` 兜底同时消失。
+策略指纹：**`FP 47d946a83c9d2cad`**（`journalctl -u z100-vllm-mtp2 | grep "policy: FP"`）。
+S119（2026-11-23）把树里剩下 **31 个未登记的策略名**全部补进 `KNOBS`，
+`--selftest` 从 43/44 变成 **44/44**（覆盖率检查自 S99 起一直 FAIL），
+`PRINT_ONLY=1 bash serve_deploy.sh` 的 `FP_FULL` 里**没有任何 `@raw`**。
+
+> 指纹哈希从 S118 的 `4c4a46014ab29fa9` 变成 `47d946a83c9d2cad`，原因是这 31 个
+> 名字从 `name@raw=<raw>` 变成了解析后的 `name=<effective>`；逐键比对
+> `FP_FULL`，**生效策略没有变化**。以后再看到哈希变化，先按这个顺序查：
+> ① 新增/改名的 KNOB ② 从 `@raw` 转正 ③ 真正改了值。
 **门口径提醒**：S117b 台账/S118 设计图里的 34.5/51.5/109.4 ms step 锚是
 `k=2 + MAX_SEQS=4` 的服务臂口径，生产（k=3/MS=8）同形状实测为
 37.5/57.8/120.9 ms；判门必须同 k/MS 形状，见
@@ -135,13 +139,15 @@ bash start.sh restart
 - **KV 容量代价**：TP4 `MAX_SEQS=8` 下 KV 为 1.821M token（MS=2 时 1.95M，−6.6%），
   262k 长上下文单流仍是 6.95× 并发度；若长上下文单流吞吐比多并发更重要，
   `MAX_SEQS=2 bash serve_deploy.sh` 可单独压回而不动其它采纳项。
-- **生产图缓存根未判定**：`/mnt/game/vllm-cache-g2` 已累积 133 GB。同形状换根的
-  C=4 step 是 111.2（新根）vs 117.8（旧根），但同形状跨冷启本身的漂移就有 10.8%，
-  本轮设计**无法把根的影响与冷启漂移分开**，所以结论是"未证实"而不是"有成本"。
-  **在拿到同生命周期交替的数据之前不要重建生产根**（重建=一次 220–350 s 冷启，
-  且可能毫无收益）；详见 S118 结果 §5。
+- **生产图缓存根：已判定"无结论"，不要动**（S119，2026-11-23）。同生命周期三轮交替
+  （g2 → fresh → g2，各 3 reps，C=4）：120.86 / 120.99 / 120.93 ms，中位差
+  **0.13 ms（0.107%）< 2×轮内极差 0.30 ms**，且小于同根 g2a/g2b 的 0.06 ms。
+  S118 记的"111.2 vs 117.8"未能复现——那个 10.8% 漂移是 k=2/MS4 形状的冷启问题，
+  生产形状三次冷启只差 0.24%。**重建生产根（=一次 215–346 s 冷启）没有任何
+  step 收益**；详见 `runs/s119-m0/CALIBRATION.md` §3。
 - 指纹里出现 `@raw`：说明该 knob 没登记进 `tools/dcu/dcu_policy_fingerprint.py`
-  的 `KNOBS`（S115 `CPB_SHIFT` 就是这么变成 `@raw` 的）；S118 后相关六项已全部登记。
+  的 `KNOBS`。S119 之后**整棵树已无未登记项**，所以再出现 `@raw` 只有一种可能：
+  新加了一个策略 env 而没登记（`--selftest` 会同时 FAIL 并列出名字）。
 - 端口占用：`qwen-image21` 容器必须保持停止（映射 0.0.0.0:8000）。
 - GPU 有占用但无进程：`pgrep -af "VLLM[:]Worker"` 找孤儿 worker，kill -9 后
   `hy-smi` 归零再操作。
@@ -164,3 +170,4 @@ bash start.sh restart
 | 2026-11-17 | S102 TP=2 最优 MTP k=3（capture [1,2,4,8]、retention 1632） | `runs/k-sweep-20261117/RESULT.md`、`runs/tp2-optimal/ADOPT.md` |
 | 2026-11-21 | S115 GEMV 热循环指令削减上线（`.so` → build_b + `CPB_SHIFT=1`） | `runs/s115-launch/`、`docs/design/z100/s115-gemv-hotloop-diet/s115-launch.md` |
 | 2026-11-23 | S118 三合一采纳：merge `s117b-split-verify`（pytest 242）+ `.so` → build_wp1 + `SPLIT=1`/`ROWS_HI=1` + TP4 `MAX_SEQS=8`/capture 六值 + drop-in 改造（`ms2` 去 MAX_SEQS、`s116-cacc`→`tp4-prod`） | `docs/result/z100-s118-result.md`、`runs/s118-adopt/` |
+| 2026-11-23 | S119 M0 校准：31 个 `@raw` 转正（指纹 `47d946a83c9d2cad`，selftest 44/44）；T1 腿/rest 表、T2 接受长度矩阵（含文本 prompt 面）、T3 缓存根"无结论" | `docs/result/z100-s119-result.md`、`runs/s119-m0/CALIBRATION.md` |
