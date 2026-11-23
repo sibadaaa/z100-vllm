@@ -1,0 +1,23 @@
+# excerpt of wp2_trace.log (full log kept on disk, not committed: mostly repeated triton/inductor warnings)
+1:[trace] launching eager+noAR+profiler 2026-11-23T08:20:08+00:00
+1361:(APIServer pid=444083) INFO 11-23 08:22:58 [wrapper.py:243] Torch profiling enabled. Traces will be saved to: /mnt/game/s30c-prof
+1382:(APIServer pid=444083) INFO 11-23 08:23:20 [launcher.py:195] Route: /start_profile, Methods: POST
+1383:(APIServer pid=444083) INFO 11-23 08:23:20 [launcher.py:195] Route: /stop_profile, Methods: POST
+1415:[trace] health 200 after 210s
+1424:[bareprof] all streams in decode; bare start_profile
+1426:  start -> ERR HTTP Error 405: Method Not Allowed
+1428:  stop  -> ERR HTTP Error 405: Method Not Allowed
+1439:[bareprof] step_p50 134.8 ms tok/step 1.48 -> /home/lyh/z100-vllm/runs/s119-m0/trace_c1.json
+1441:[trace] post-wave C=1 health=200
+1445:[bareprof] all streams in decode; bare start_profile
+1447:  start -> ERR HTTP Error 405: Method Not Allowed
+1451:  stop  -> ERR HTTP Error 405: Method Not Allowed
+1458:[bareprof] step_p50 136.0 ms tok/step 2.93 -> /home/lyh/z100-vllm/runs/s119-m0/trace_c2.json
+1460:[trace] post-wave C=2 health=200
+1468:[bareprof] all streams in decode; bare start_profile
+1470:  start -> ERR HTTP Error 405: Method Not Allowed
+1474:  stop  -> ERR HTTP Error 405: Method Not Allowed
+1489:(Worker_TP0 pid=444421) INFO 11-23 08:25:59 [wrapper.py:243] Torch profiling enabled. Traces will be saved to: /mnt/game/s30c-prof
+1492:(APIServer pid=444083) INFO 11-23 08:27:00 [shm_broadcast.py:871] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
+1493:(APIServer pid=444083) INFO 11-23 08:28:00 [shm_broadcast.py:871] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
+1494:(APIServer pid=444083) INFO 11-23 08:29:00 [shm_broadcast.py:871] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
