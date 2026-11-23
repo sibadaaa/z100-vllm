@@ -171,3 +171,4 @@ bash start.sh restart
 | 2026-11-21 | S115 GEMV 热循环指令削减上线（`.so` → build_b + `CPB_SHIFT=1`） | `runs/s115-launch/`、`docs/design/z100/s115-gemv-hotloop-diet/s115-launch.md` |
 | 2026-11-23 | S118 三合一采纳：merge `s117b-split-verify`（pytest 242）+ `.so` → build_wp1 + `SPLIT=1`/`ROWS_HI=1` + TP4 `MAX_SEQS=8`/capture 六值 + drop-in 改造（`ms2` 去 MAX_SEQS、`s116-cacc`→`tp4-prod`） | `docs/result/z100-s118-result.md`、`runs/s118-adopt/` |
 | 2026-11-23 | S119 M0 校准：31 个 `@raw` 转正（指纹 `47d946a83c9d2cad`，selftest 44/44）；T1 腿/rest 表、T2 接受长度矩阵（含文本 prompt 面）、T3 缓存根"无结论" | `docs/result/z100-s119-result.md`、`runs/s119-m0/CALIBRATION.md` |
+| 2026-11-23 | S120 P1/rest 归因与测点：**未改生产默认值**；profiler 配方修复（瞬态臂+私端口+新根）；WP1 `MAX_KIB=512` 实测 C=8 −4.70 ms 待签收；WP2 lm_head M=16/32 判负；WP3 段数 32 实测 −1.27 ms 候选 | `runs/s120-p1-rest/RESULT.md`、`profiler_recipe.md`、`WP1_AR.md`、`WP2_LMHEAD.md` |

@@ -1,0 +1,72 @@
+{
+ "base": "http://127.0.0.1:8003",
+ "prompt_tok": 2048,
+ "gen": 64,
+ "prompt_file": null,
+ "prompt_mode": "ids",
+ "n_prompts": null,
+ "prompt_sha256": null,
+ "reps": 1,
+ "waves": [
+  {
+   "conc": 2,
+   "prompt_tok": 2048,
+   "prompt_mode": "ids",
+   "gen": 64,
+   "seed0": 5200,
+   "wave_wall_ms": 4775.088522997976,
+   "streams": [
+    {
+     "seed": 5200,
+     "ttft_ms": 3612.915575002262,
+     "n_chunks": 21,
+     "tokens": 64,
+     "decode_ms": 1162.701412999013,
+     "tok_per_step": 3.15,
+     "step_ms_p50": 58.34703449727385,
+     "step_ms_p90": 58.624297998903785,
+     "step_ms_mean": 58.13507064995065,
+     "tpot_ms": 18.45557798411132,
+     "tps": 54.18416052105845,
+     "text_md5": "69e62a35b3536634881f312f2ff12226",
+     "text_head": "\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}",
+     "err": null
+    },
+    {
+     "seed": 5201,
+     "ttft_ms": 3612.054089004232,
+     "n_chunks": 21,
+     "tokens": 64,
+     "decode_ms": 1162.5075279953307,
+     "tok_per_step": 3.15,
+     "step_ms_p50": 58.34755949763348,
+     "step_ms_p90": 58.60221699549584,
+     "step_ms_mean": 58.12537639976654,
+     "tpot_ms": 18.45250044437033,
+     "tps": 54.193197448484,
+     "text_md5": "e14f01ec7b136eeb5b04d856e71b21a1",
+     "text_head": "\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t",
+     "err": null
+    }
+   ],
+   "errors": [],
+   "all_live_decode_ms": 1163.5628989970428
+  }
+ ],
+ "agg": [
+  {
+   "conc": 2,
+   "n_err": 0,
+   "n_ok": 2,
+   "total_tokens": 128,
+   "agg_tps_all_live": 110.00694514265817,
+   "agg_tps_sum_streams": 108.37735796954246,
+   "mean_tpot_ms": 18.454039214240822,
+   "mean_stream_tps": 54.18867898477123,
+   "mean_step_p50_ms": 58.34729699745367,
+   "mean_tok_per_step": 3.15,
+   "mean_ttft_ms": 3612.484832003247,
+   "max_decode_ms": 1162.701412999013
+  }
+ ]
+}

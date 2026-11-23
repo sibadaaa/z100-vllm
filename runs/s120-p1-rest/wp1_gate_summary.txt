@@ -1,0 +1,25 @@
+== noise floor (the same arm, re-run, same seeds) ==
+  C=1 128 KiB vs itself: 1/1
+  C=2 128 KiB vs itself: 2/2
+  C=8 128 KiB vs itself: 6/24  (from ar_kib128_repeat_c8.json)
+
+== cross-arm greedy identity at the reproducible concurrencies ==
+   C  rep  512 vs 128
+   1    a          1/1
+   1    b          1/1
+   2    a          2/2
+   2    b          2/2
+
+== service step per gate value (which decision each value changes) ==
+  payloads: draft 80 KiB, verify 320 KiB
+   MAX_KIB  C=1 step  C=2 step  C=4 step  C=8 step  verify AR
+        64       nan       nan    120.84    149.28       RCCL
+       128     36.78     58.35    120.77    148.99       RCCL
+       256       nan       nan    114.25    148.97       RCCL
+       512     37.59     57.59    114.12    144.29       push
+
+== the gate verdict ==
+  128 vs 512 at C=1: 1/1; at C=2: 2/2
+  both concurrencies are bit-reproducible on this stack, so this is a real comparison, not noise
+  -> the push-vs-RCCL reduction-order change does NOT fork greedy output at C<=2
+  C=8 cannot carry a greedy gate at all (6/24 even against itself); the C=8 acceptance-length + step columns are what to judge there

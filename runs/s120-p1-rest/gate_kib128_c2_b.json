@@ -1,0 +1,72 @@
+{
+ "base": "http://127.0.0.1:8003",
+ "prompt_tok": 2048,
+ "gen": 64,
+ "prompt_file": null,
+ "prompt_mode": "ids",
+ "n_prompts": null,
+ "prompt_sha256": null,
+ "reps": 1,
+ "waves": [
+  {
+   "conc": 2,
+   "prompt_tok": 2048,
+   "prompt_mode": "ids",
+   "gen": 64,
+   "seed0": 5200,
+   "wave_wall_ms": 1528.0463189992588,
+   "streams": [
+    {
+     "seed": 5200,
+     "ttft_ms": 365.1398200017866,
+     "n_chunks": 21,
+     "tokens": 64,
+     "decode_ms": 1161.9676819973392,
+     "tok_per_step": 3.15,
+     "step_ms_p50": 58.254886000213446,
+     "step_ms_p90": 58.87884000549093,
+     "step_ms_mean": 58.09838409986696,
+     "tpot_ms": 18.443931460275227,
+     "tps": 54.218375412737394,
+     "text_md5": "69e62a35b3536634881f312f2ff12226",
+     "text_head": "\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}",
+     "err": null
+    },
+    {
+     "seed": 5201,
+     "ttft_ms": 366.0792169976048,
+     "n_chunks": 21,
+     "tokens": 64,
+     "decode_ms": 1162.4260650060023,
+     "tok_per_step": 3.15,
+     "step_ms_p50": 58.46000249948702,
+     "step_ms_p90": 58.88466900069034,
+     "step_ms_mean": 58.121303250300116,
+     "tpot_ms": 18.451207381047656,
+     "tps": 54.19699531571902,
+     "text_md5": "e14f01ec7b136eeb5b04d856e71b21a1",
+     "text_head": "\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t",
+     "err": null
+    }
+   ],
+   "errors": [],
+   "all_live_decode_ms": 1163.3654620018206
+  }
+ ],
+ "agg": [
+  {
+   "conc": 2,
+   "n_err": 0,
+   "n_ok": 2,
+   "total_tokens": 128,
+   "agg_tps_all_live": 110.0256146333831,
+   "agg_tps_sum_streams": 108.41537072845642,
+   "mean_tpot_ms": 18.44756942066144,
+   "mean_stream_tps": 54.20768536422821,
+   "mean_step_p50_ms": 58.35744424985023,
+   "mean_tok_per_step": 3.15,
+   "mean_ttft_ms": 365.6095184996957,
+   "max_decode_ms": 1162.4260650060023
+  }
+ ]
+}

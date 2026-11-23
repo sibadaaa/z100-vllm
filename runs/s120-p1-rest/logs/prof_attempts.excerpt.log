@@ -1,0 +1,23 @@
+[wp-p 10:39:25] === S120 WP-P start; existing traces in /mnt/game/s120-prof: 0
+[wp-p 10:39:25] === attempt 1: transient arm, port 8003, fresh cache root, FULL_DECODE_ONLY
+[wp-p 10:39:31] launching: VLLM_CACHE_ROOT=/mnt/game/vllm-cache-s120prof | extra=--profiler-config={"profiler":"torch","torch_profiler_dir":"/mnt/game/s120-prof","torch_profiler_with_stack":false}
+[wp-p 10:40:27] === S120 WP-P start; existing traces in /mnt/game/s120-prof: 0
+[wp-p 10:40:27] === attempt 1: transient arm, port 8003, fresh cache root, FULL_DECODE_ONLY
+[wp-p 10:40:32] launching: VLLM_CACHE_ROOT=/mnt/game/vllm-cache-s120prof | extra=--profiler-config={"profiler":"torch","torch_profiler_dir":"/mnt/game/s120-prof","torch_profiler_with_stack":false}
+(APIServer pid=550737) INFO 11-23 10:45:59 [wrapper.py:243] Torch profiling enabled. Traces will be saved to: /mnt/game/s120-prof
+[wp-p 10:46:18] health 200 after 346s
+[wp-p 10:46:18] arm up; full-decode graph + torch profiler, tag=s120p1
+(Worker_TP0 pid=551485) INFO 11-23 10:46:32 [wrapper.py:243] Torch profiling enabled. Traces will be saved to: /mnt/game/s120-prof
+INFO:     127.0.0.1:59094 - "POST /start_profile HTTP/1.1" 200 OK
+(APIServer pid=550737) ERROR 11-23 10:46:36 [detokenizer.py:241] Encountered invalid token id: 4294967296
+(APIServer pid=550737) ERROR 11-23 10:46:36 [detokenizer.py:241] Encountered invalid token id: 12884901890
+(APIServer pid=550737) ERROR 11-23 10:46:36 [detokenizer.py:241] Encountered invalid token id: 21474836484
+(APIServer pid=550737) ERROR 11-23 10:46:36 [detokenizer.py:241] Encountered invalid token id: 30064771078
+(APIServer pid=550737) ERROR 11-23 10:46:36 [detokenizer.py:241] Encountered invalid token id: 38654705672
+(APIServer pid=550737) ERROR 11-23 10:46:36 [detokenizer.py:241] Encountered invalid token id: 47244640266
+(APIServer pid=550737) ERROR 11-23 10:46:36 [detokenizer.py:241] Encountered invalid token id: 73014444048
+(APIServer pid=550737) ERROR 11-23 10:46:36 [detokenizer.py:241] Encountered invalid token id: 81604378642
+(APIServer pid=550737) ERROR 11-23 10:46:36 [detokenizer.py:241] Encountered invalid token id: 90194313236
+(APIServer pid=550737) ERROR 11-23 10:46:36 [detokenizer.py:241] Encountered invalid token id: 98784247830
+(APIServer pid=550737) ERROR 11-23 10:46:36 [detokenizer.py:241] Encountered invalid token id: 107374182424
+(APIServer pid=550737) ERROR 11-23 10:46:36 [detokenizer.py:241] Encountered invalid token id: 115964117018

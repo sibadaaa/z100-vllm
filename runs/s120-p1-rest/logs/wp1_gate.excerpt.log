@@ -1,0 +1,15 @@
+[wp1g 11:47:17] === arm 128
+[wp1g 11:47:23] kib=128 -> launching on 8003 (cache /mnt/game/vllm-cache-g2)
+[wp1g 11:51:04] health 200 after 221s
+[wp1g 11:51:08] kib=128 C=1 a rc=0
+[wp1g 11:51:10] kib=128 C=1 b rc=0
+[wp1g 11:51:16] kib=128 C=2 a rc=0
+[wp1g 11:51:18] kib=128 C=2 b rc=0
+[wp1g 11:51:29] === arm 512
+[wp1g 11:51:36] kib=512 -> launching on 8003 (cache /mnt/game/vllm-cache-g2)
+[wp1g 11:55:22] health 200 after 226s
+[wp1g 11:55:26] kib=512 C=1 a rc=0
+[wp1g 11:55:28] kib=512 C=1 b rc=0
+[wp1g 11:55:34] kib=512 C=2 a rc=0
+[wp1g 11:55:36] kib=512 C=2 b rc=0
+[wp1g 11:55:47] === done; summarise with wp1_gate_summary.py

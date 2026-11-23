@@ -1,0 +1,72 @@
+{
+ "base": "http://127.0.0.1:8003",
+ "prompt_tok": 2048,
+ "gen": 64,
+ "prompt_file": null,
+ "prompt_mode": "ids",
+ "n_prompts": null,
+ "prompt_sha256": null,
+ "reps": 1,
+ "waves": [
+  {
+   "conc": 2,
+   "prompt_tok": 2048,
+   "prompt_mode": "ids",
+   "gen": 64,
+   "seed0": 5200,
+   "wave_wall_ms": 4719.499790997361,
+   "streams": [
+    {
+     "seed": 5200,
+     "ttft_ms": 3581.977908994304,
+     "n_chunks": 20,
+     "tokens": 64,
+     "decode_ms": 1099.6323550061788,
+     "tok_per_step": 3.3157894736842106,
+     "step_ms_p50": 57.59039000258781,
+     "step_ms_p90": 58.52951199631207,
+     "step_ms_mean": 57.87538710558836,
+     "tpot_ms": 17.454481825494902,
+     "tps": 57.291875519292084,
+     "text_md5": "69e62a35b3536634881f312f2ff12226",
+     "text_head": "\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}",
+     "err": null
+    },
+    {
+     "seed": 5201,
+     "ttft_ms": 3582.9119210029603,
+     "n_chunks": 21,
+     "tokens": 64,
+     "decode_ms": 1137.1545040019555,
+     "tok_per_step": 3.15,
+     "step_ms_p50": 57.588759998907335,
+     "step_ms_p90": 58.52799300191691,
+     "step_ms_mean": 56.857725200097775,
+     "tpot_ms": 18.05007149209453,
+     "tps": 55.401442616887934,
+     "text_md5": "e14f01ec7b136eeb5b04d856e71b21a1",
+     "text_head": "\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t",
+     "err": null
+    }
+   ],
+   "errors": [],
+   "all_live_decode_ms": 1138.0885160106118
+  }
+ ],
+ "agg": [
+  {
+   "conc": 2,
+   "n_err": 0,
+   "n_ok": 2,
+   "total_tokens": 128,
+   "agg_tps_all_live": 112.4692835392836,
+   "agg_tps_sum_streams": 112.69331813618001,
+   "mean_tpot_ms": 17.752276658794717,
+   "mean_stream_tps": 56.346659068090005,
+   "mean_step_p50_ms": 57.58957500074757,
+   "mean_tok_per_step": 3.2328947368421055,
+   "mean_ttft_ms": 3582.444914998632,
+   "max_decode_ms": 1137.1545040019555
+  }
+ ]
+}

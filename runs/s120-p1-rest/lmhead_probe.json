@@ -1,0 +1,79 @@
+{
+ "n_rank": 62080,
+ "hidden": 5120,
+ "weight_bytes": 635699200,
+ "rows": [
+  {
+   "M": 1,
+   "N": 62080,
+   "K": 5120,
+   "rocblas_ms": 4.533062235514323,
+   "rocblas_gbs": 140.2361509664721,
+   "rocblas_relerr": 0.00031616452497554314,
+   "rocblas_md5": "02e67be1cef4",
+   "gemv_ms": 0.8092503865559896,
+   "gemv_gbs": 785.5408048742624,
+   "gemv_relerr": 0.00031616452497554314,
+   "gemv_md5": "cc986bda94cd"
+  },
+  {
+   "M": 2,
+   "N": 62080,
+   "K": 5120,
+   "rocblas_ms": 4.532593282063802,
+   "rocblas_gbs": 140.2506601498007,
+   "rocblas_relerr": 0.0003095687755077204,
+   "rocblas_md5": "d915d5c586e0",
+   "gemv_ms": 0.831709353129069,
+   "gemv_gbs": 764.3285453125702,
+   "gemv_relerr": 0.0003095687755077204,
+   "gemv_md5": "69eabc42b4e9"
+  },
+  {
+   "M": 4,
+   "N": 62080,
+   "K": 5120,
+   "rocblas_ms": 4.535094197591146,
+   "rocblas_gbs": 140.17331775327997,
+   "rocblas_relerr": 0.0003112068824300918,
+   "rocblas_md5": "3175c3084080",
+   "gemv_ms": 0.9608840306599935,
+   "gemv_gbs": 661.5774429754683,
+   "gemv_relerr": 0.0003112068824300918,
+   "gemv_md5": "7c98ebce321f"
+  },
+  {
+   "M": 8,
+   "N": 62080,
+   "K": 5120,
+   "rocblas_ms": 4.5401611328125,
+   "rocblas_gbs": 140.01688076788645,
+   "rocblas_relerr": 0.0002771053750311489,
+   "rocblas_md5": "95e30cfb2ab7",
+   "gemv_ms": 1.5178600311279298,
+   "gemv_gbs": 418.81279364580706,
+   "gemv_relerr": 0.000276318758545668,
+   "gemv_md5": "1d3e45f8ca90"
+  },
+  {
+   "M": 16,
+   "N": 62080,
+   "K": 5120,
+   "rocblas_ms": 4.543377176920573,
+   "rocblas_gbs": 139.91776936971507,
+   "rocblas_relerr": 0.0002697477606827388,
+   "rocblas_md5": "e12c32cda4ff",
+   "gemv_err": "RuntimeError('fp16_gemv_stream_mn: M must be 1..8, got 16')"
+  },
+  {
+   "M": 32,
+   "N": 62080,
+   "K": 5120,
+   "rocblas_ms": 4.543286641438802,
+   "rocblas_gbs": 139.92055755449366,
+   "rocblas_relerr": 0.0002697988509150788,
+   "rocblas_md5": "421c0bb76d8b",
+   "gemv_err": "RuntimeError('fp16_gemv_stream_mn: M must be 1..8, got 32')"
+  }
+ ]
+}

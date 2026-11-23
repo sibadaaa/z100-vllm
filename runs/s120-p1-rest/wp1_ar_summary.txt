@@ -1,0 +1,38 @@
+== payload decisions per gate value ==
+  draft  M=8    80.0 KiB
+  verify M=32   320.0 KiB
+   MAX_KIB  draft  verify
+        64   RCCL    RCCL
+       128   push    RCCL
+       256   push    RCCL
+       512   push    push
+
+== C=8 service step (p50 median over reps) ==
+   MAX_KIB   step ms  tok/step  agg tok/s  err  verify AR    vs 128
+        64    149.28     3.717      151.8    0       RCCL     +0.29
+       128    148.99     3.430      149.9    0       RCCL     +0.00
+       256    148.97     3.418      149.0    0       RCCL     -0.01
+       512    144.29     3.561      155.3    0       push     -4.70
+
+== greedy identity vs the production gate (same (rep, stream) pair) ==
+    64 vs 128: 5/24 identical  (keys=24)
+    first differing (seed0, stream): [(8100, 0), (8100, 1), (8100, 2), (8100, 3)]
+    -> the arm changed the emitted tokens; check whether the AR payload decision changed at all (table above)
+   256 vs 128: 5/24 identical  (keys=24)
+    first differing (seed0, stream): [(8100, 0), (8100, 1), (8100, 2), (8100, 3)]
+    -> the arm changed the emitted tokens; check whether the AR payload decision changed at all (table above)
+   512 vs 128: 5/24 identical  (keys=24)
+    first differing (seed0, stream): [(8100, 0), (8100, 1), (8100, 2), (8100, 3)]
+    -> the arm changed the emitted tokens; check whether the AR payload decision changed at all (table above)
+
+== C=4 chain (same question at M=16, 160 KiB payload) ==
+  M=16 payload 160.0 KiB -> admitted from MAX_KIB>=160
+        64 step  120.84  tok/step  3.557  verify RCCL
+       128 step  120.77  tok/step  3.557  verify RCCL
+       256 step  114.25  tok/step  3.518  verify push
+       512 step  114.12  tok/step  3.518  verify push
+
+== reading (mechanism, not a gate) ==
+  the only arms that can differ are those that change the verify decision: [512]
+  prices from the S120 trace: RCCL 81 us/launch, push 29 us/launch
+  101 verify-side launches/step * (81-29) us = 5.25 ms/step of headroom in the best case
