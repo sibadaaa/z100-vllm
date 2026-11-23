@@ -316,7 +316,7 @@ KNOBS: list[dict] = [
         name="VLLM_DCU_PREFILL_INT8_PC",
         kind="bool",
         default=False,
-        src="scaled_mm/gfx906_fp8.py:_INT8_PC_ENABLED",
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_fp8.py:144",
         envs=False,
         note="int8 prefill arm; default off, production env turns it on",
     ),
@@ -324,7 +324,7 @@ KNOBS: list[dict] = [
         name="VLLM_DCU_PREFILL_INT8_PC_MIN_M",
         kind="int_e",
         default=2048,
-        src="scaled_mm/gfx906_fp8.py:_INT8_PC_MIN_M",
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_fp8.py:146",
         envs=False,
         note="token threshold; decode (M<=12) never reaches it",
     ),
@@ -415,6 +415,15 @@ KNOBS: list[dict] = [
         post="cxx_flag",
         note="S117 WP1: apply GEMV_STREAM_ROWS only to M<=4; M=5..8 uses the "
              "auto rows=8 geometry (bit-identical, -14% at M=8)",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_CPB_SHIFT",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:745",
+        post="cxx_flag",
+        note="S115 WP-A: cpb==8 shift specialisation of the GEMV hot paths "
+             "(bit-identical; kernel M=4 +3.12%)",
     ),
     dict(
         name="VLLM_DCU_FP8_GEMV_SPLIT",
@@ -1530,6 +1539,32 @@ POSTS = {
 }
 
 
+def _service_argv_derived(warnings: list[str]) -> dict:
+    """Service knobs that live in the launcher argv, not in ``VLLM_*`` env.
+
+    ``serve_deploy.sh`` / ``launch_mtp2.sh`` turn two env values into CLI flags
+    (``--max-num-seqs`` and ``--compilation-config``).  They change the served
+    policy as much as any kernel switch, so they are hashed here instead of
+    being invisible (S118: MAX_SEQS 2 -> 8 and capture [1,2,4,8] ->
+    [1,2,4,8,16,32] on TP=4).
+    """
+    max_seqs_raw = os.environ.get("MAX_SEQS")
+    max_seqs = 4 if max_seqs_raw is None else _atoi(max_seqs_raw)
+
+    capture_raw = os.environ.get("COMPILATION_CONFIG")
+    if capture_raw is None:
+        capture = "-"
+    else:
+        try:
+            sizes = json.loads(capture_raw).get("cudagraph_capture_sizes")
+        except (ValueError, AttributeError) as exc:
+            capture = "!ERR"
+            _warn(warnings, f"COMPILATION_CONFIG={capture_raw!r}: {exc}")
+        else:
+            capture = "-" if sizes is None else ",".join(str(int(s)) for s in sizes)
+    return {"MAX_SEQS": max_seqs, "CAPTURE_SIZES": capture}
+
+
 # ---------------------------------------------------------------------------
 # Policy collection
 # ---------------------------------------------------------------------------
@@ -1703,6 +1738,7 @@ def collect(use_envs: bool = True) -> dict:
     derived = {
         "FP8_GEMV_MAX_M_W8A16": w8a16_max_m,
         "FP16_PREFILL_DEFAULT_MIN_M": default_min_m,
+        **_service_argv_derived(warnings),
     }
     values.update(derived)
 

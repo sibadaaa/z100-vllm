@@ -19,10 +19,14 @@ z100-vllm-mtp2.service
 |---|---|---|
 | `serve_deploy.sh` | 已采纳的 `VLLM_*`/`S59_*`/`KV_DTYPE` 旋钮 | 改默认值或单次 `X=... bash serve_deploy.sh` |
 | `launch_mtp2.sh` | `vllm serve` CLI、编译缓存、HCC/DTK 环境 | 一般不动；A/B 用 `COMPILATION_CONFIG`/`SPEC_OFF` |
-| systemd 单元 + drop-in | 拉起 serve_deploy；只保留 timeout/dynk/MAX_SEQS/缓存根 | 有 root 时删 drop-in |
+| systemd 单元 + drop-in | 拉起 serve_deploy；只保留 timeout/dynk/**TP 拓扑**/缓存根 | 有 root 时删 drop-in；**不要在这里设 `MAX_SEQS`**（S118：drop-in 的 `Environment=` 先于脚本默认值生效，会把 TP4 的 8 压回 2） |
 
 S102 起，投机 k、capture sizes、retention 只在 `serve_deploy.sh` 里定义；systemd
 drop-in 不再持有 `COMPILATION_CONFIG`（旧值会 shadow k=3 的图形状）。
+
+S118 起 TP 拓扑由 drop-in `tp4-prod.conf`（`TP=4`/`DEVICES`/`VLLM_CACHE_ROOT`）固定，
+并发上限与 capture 由 `serve_deploy.sh` 按 TP 条件化生成。**这两层不要互相覆盖**：
+在 drop-in 里写 `MAX_SEQS=…` 会静默压掉脚本的 TP 条件默认值。
 
 ## 二、常用命令
 
@@ -41,13 +45,13 @@ bash stop_tp2_optimal.sh
 
 `stop.sh` 保留为兼容入口（等价 `start.sh stop`）。
 
-## 三、当前采纳栈（2026-11-21，S115）
+## 三、当前采纳栈（2026-11-23，S118）
 
 | 层 | 配置 | 收益 / 说明 |
 |---|---|---|
 | 投机 | **MTP k=3**（模型自带 `mtp.*`） | S102：单流 56.0 tok/s / 17.9 ms TPOT（同口径 k=2 为 51.9 / 19.3）；线上 M=1→k=3 实测 29.5→43.9 tok/s、TPOT 32.1→20.9 ms |
 | 图 | `FULL_DECODE_ONLY`，capture `[1,2,4,8]` | k=3 的 verify 为 4/8 行；k=4（M=5）已撞 GEMV 悬崖 |
-| KV | `int8_per_token_head` | KV 容量 1.03M→1.97M token；c=4 TPOT −10% |
+| KV | `int8_per_token_head` | KV 容量 1.03M→1.97M token；c=4 TPOT −10%。S118 起 TP4 `MAX_SEQS=8` 下为 **1.821M** token（6.95×@262k，−6.6%）：多并发换走约 6% KV，长上下文单流的代价见 §六 |
 | decode attn 内环 | **S106：TP2 放行 int8-KV HIP 内环**（`gate_fix.patch` 已落源码） | 131k ITL 164.64→77.81 ms（−52.7%）、32k −26.5%、8k −10.4%、512 −1.0%；prefill ±0.5% 零变化；接受长度逐组一致。有损数值面（Q int8，greedy 2/8 分叉、logprob max 5.7e-2）2026-11-19 实测签收；回滚 = `git checkout vllm/v1/attention/ops/triton_unified_attention.py`（基线 md5 `184ce428`） |
 | prefill GEMM | `VLLM_DCU_PREFILL_INT8_PC=1`，`MIN_M=1024` | S99/S100a：8k −16.9%、32k −19.4%、131k −11.8% |
 | attention | HIP inner（decode S53 + prefill S58），3D 门 4096 | 131k kernel 1491→1126 ms |
@@ -55,13 +59,24 @@ bash stop_tp2_optimal.sh
 | GEMV/AR | S34 栈 + S41 wholea + S40 lm_head + S44 混合融合 | S44 配对 +4.25%/+2.81% |
 | GEMV 内环 | **S115：WP-B 编译期**（EXACT M==MS + full-slice 守卫折叠）+ **WP-A env** `VLLM_DCU_FP8_GEMV_CPB_SHIFT=1` | 服务四档 ITL p50：B −2.79/−2.65/−2.52/−1.97%，A 边际再 −1.72/−1.64/−1.55/−1.32%（512/8k/32k/131k，同 prompt 逐字一致）；kernel M=4 308.4→329.5 GB/s（+6.84%）。回滚：A 改 0 + restart，B 需换 `.so` |
 | 调度 | Mamba partial-tail stop = 1（S100b B2 否决） | 保住 n-16 checkpoint，多轮 4.5x |
+| GEMV rows 几何 | **S117 WP1**：`VLLM_DCU_FP8_GEMV_ROWS_HI=1`（M=5..8 用 rows=8/nt=512） | 逐位一致 49/49；kernel M=8 −14.2%、M=5 −17.3%。需 `build_wp1` `.so`，只开 env 是空操作 |
+| GEMV split 路由 | **S117b WP-A**：`VLLM_DCU_FP8_GEMV_SPLIT=1`，`SPLIT_MAX_M=16` | `8 < M ≤ 16` 拆成 ⌈M/8⌉ 次现役 M≤8 快路调用，逐位 63/63（免签收）。同形状 A/B：C=2 step −11.1%、C=4 −14.0%；M=32（C=8）不适用 |
+| 并发上限（S118） | **TP 条件化**：TP4 默认 **8**、其余 **2**；capture 同步 TP4 `[1,2,4,8,16,32]` | TP4 实测 C=8 无冻结/无损坏、C≤2 逐位一致；KV 1.95M→**1.82M** token（6.95×@262k，−6.6%）。回滚 `MAX_SEQS=2 bash serve_deploy.sh` |
 
-并发上限：`MAX_SEQS=2`（TP2 上 k>=2 + c=4 的 M=12 批已实测损坏，脚本默认值也是 2）。
+`MAX_SEQS` 由 `serve_deploy.sh` 按 TP 条件化持有：**TP4→8、其余→2**
+（TP2 的 M=12 损坏判例不变，见 `ms2.conf` 注释）。systemd drop-in
+`ms2.conf` 已不再设置 `MAX_SEQS`——drop-in 的 `Environment=` 先于脚本默认值生效，
+留着它会用 2 压掉 TP4 的 8。
 
-策略指纹：`FP 0e9930a9ed6dfc72`（`journalctl -u z100-vllm-mtp2 | grep "policy: FP"`）。
-S115 换装前实测 `2db302e8d8287105`，L2 加 `CPB_SHIFT` 后变成现值——变化来自指纹脚本
-对该 env 的 `@raw` 兜底（它自己会打 `not modelled by this fingerprint`），不是策略回归；
-若要让指纹重新可解释，应把该 knob 登记进 `tools/dcu/dcu_policy_fingerprint.py` 的 `KNOBS`。
+策略指纹：`FP 4c4a46014ab29fa9`（`journalctl -u z100-vllm-mtp2 | grep "policy: FP"`）。
+S118 之后的六个相关 KNOB 全部可解释、无一走 `@raw`：
+`MAX_SEQS=8`、`CAPTURE_SIZES=1,2,4,8,16,32`（argv 派生，非 env）、
+`VLLM_DCU_FP8_GEMV_CPB_SHIFT=1`（S115 欠账已补进 `KNOBS`）、
+`ROWS_HI=1`、`SPLIT=1`、`SPLIT_MAX_M=16`；`CPB_SHIFT` 的 `@raw` 兜底同时消失。
+**门口径提醒**：S117b 台账/S118 设计图里的 34.5/51.5/109.4 ms step 锚是
+`k=2 + MAX_SEQS=4` 的服务臂口径，生产（k=3/MS=8）同形状实测为
+37.5/57.8/120.9 ms；判门必须同 k/MS 形状，见
+[`docs/result/z100-s118-result.md`](docs/result/z100-s118-result.md) §4。
 
 ## 四、生产 `.so` 与回滚点
 
@@ -69,8 +84,10 @@ S115 换装前实测 `2db302e8d8287105`，L2 加 `CPB_SHIFT` 后变成现值—�
 
 | 用途 | 路径 | md5 |
 |---|---|---|
-| **生产（S115 A+B）** | `.s115/arms/build_b/_rocm_C.abi3.so` | `c6b33c90` |
-| 回滚 1（S113 契约修复） | `.s113/arms/build_s113/_rocm_C.abi3.so` | `03d549bd` |
+| **生产（S117 WP1 = build_wp1，S118 采纳）** | `.s117/arms/build_wp1/_rocm_C.abi3.so` | `e527b339` |
+| 回滚 1（S115 A+B 生产臂） | `.s115/arms/build_b/_rocm_C.abi3.so` | `c6b33c90` |
+| 回滚 2（S115 WP-C acc-direct） | `.s115/arms/build_c_acc/_rocm_C.abi3.so` | `2f8fbbb5` |
+| 回滚 3（S113 契约修复） | `.s113/arms/build_s113/_rocm_C.abi3.so` | `03d549bd` |
 | 回滚 2（S97 phsr） | `.s97/arms/build_phsr/_rocm_C.abi3.so` | `adba0acb` |
 | 回滚 3（S93 dot2） | `.s93/arms/_rocm_C_dot2.abi3.so` | `7d2ed2a2` |
 | 回滚 4（S91 kvint8） | `.s91/arms/_rocm_C_kvint8fix.abi3.so` | `5af8b848` |
@@ -84,6 +101,14 @@ bash start.sh restart
 
 **只回 S115 WP-A**（保留 WP-B 内核，不换 `.so`）：把 `serve_deploy.sh` 的
 `VLLM_DCU_FP8_GEMV_CPB_SHIFT` 默认值由 1 改成 0 再 restart。
+
+**回 S118 采纳前的行为（三层各自独立，见 S118 结果 §7）**：
+1. env 层（无 `.so` 变更）：`VLLM_DCU_FP8_GEMV_SPLIT=0 VLLM_DCU_FP8_GEMV_ROWS_HI=0 bash serve_deploy.sh`；
+2. `.so` 层：`ln -sfn /home/lyh/z100-vllm/.s115/arms/build_b/_rocm_C.abi3.so vllm/_rocm_C.abi3.so`；
+3. 代码层：`git revert -m 1 1f647abc3a`（本次 merge 是单个 commit）。
+
+**不要用 systemd drop-in 设 `COMPILATION_CONFIG`**：systemd 会剥掉 JSON 双引号，
+引擎拿到 `{cudagraph_mode:FULL_DECODE_ONLY,...}` 直接启动失败（2026-11-23 实测）。
 
 **重编或新增内核变体**（宿主 relink、编译门禁、符号校验、换装验收）的完整步骤见
 [`BUILD.md`](BUILD.md) §3–§6；本文只负责「用哪个产物」和「怎么切」。
@@ -105,7 +130,16 @@ bash start.sh restart
 
 ## 六、排障
 
-- 冷启慢：首次换指纹会重建编译缓存（225 s 属正常）。
+- 冷启慢：首次换指纹会重建编译缓存（225 s 属正常；S118 加 capture 16/32 后实测
+  215–350 s，仍在上沿内）。
+- **KV 容量代价**：TP4 `MAX_SEQS=8` 下 KV 为 1.821M token（MS=2 时 1.95M，−6.6%），
+  262k 长上下文单流仍是 6.95× 并发度；若长上下文单流吞吐比多并发更重要，
+  `MAX_SEQS=2 bash serve_deploy.sh` 可单独压回而不动其它采纳项。
+- **生产图缓存根**：`/mnt/game/vllm-cache-g2` 已累积 133 GB。同一份代码/同形状实测，
+  C=4 step 在新根上 111.2 ms、在旧根上 117.8 ms（三次读数 107.8–119.0，方差大）。
+  换根=一次冷启重建，无功能风险；是否重建待 S119 的同根 A/B 交替复测决定。
+- 指纹里出现 `@raw`：说明该 knob 没登记进 `tools/dcu/dcu_policy_fingerprint.py`
+  的 `KNOBS`（S115 `CPB_SHIFT` 就是这么变成 `@raw` 的）；S118 后相关六项已全部登记。
 - 端口占用：`qwen-image21` 容器必须保持停止（映射 0.0.0.0:8000）。
 - GPU 有占用但无进程：`pgrep -af "VLLM[:]Worker"` 找孤儿 worker，kill -9 后
   `hy-smi` 归零再操作。
@@ -127,3 +161,4 @@ bash start.sh restart
 | 2026-11-17 | S101 生产切 TP=2 | `/mnt/game/tp2test/REPORT-tp2-vs-tp4.md` |
 | 2026-11-17 | S102 TP=2 最优 MTP k=3（capture [1,2,4,8]、retention 1632） | `runs/k-sweep-20261117/RESULT.md`、`runs/tp2-optimal/ADOPT.md` |
 | 2026-11-21 | S115 GEMV 热循环指令削减上线（`.so` → build_b + `CPB_SHIFT=1`） | `runs/s115-launch/`、`docs/design/z100/s115-gemv-hotloop-diet/s115-launch.md` |
+| 2026-11-23 | S118 三合一采纳：merge `s117b-split-verify`（pytest 242）+ `.so` → build_wp1 + `SPLIT=1`/`ROWS_HI=1` + TP4 `MAX_SEQS=8`/capture 六值 + drop-in 改造（`ms2` 去 MAX_SEQS、`s116-cacc`→`tp4-prod`） | `docs/result/z100-s118-result.md`、`runs/s118-adopt/` |

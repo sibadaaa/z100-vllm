@@ -5,10 +5,15 @@
 台账：`.s117/WP0.md`（基线 + 探针 + 判负依据）、`.s117/WP1.md`（过门的那一刀）；
 原始数据：`runs/s117-ms64/`；探针源码：`.s117/probe/lds_dot_probe.hip`。
 
-**生产零改动收工**：`vllm/_rocm_C.abi3.so` 全程回到
+**执行轮收工状态**：`vllm/_rocm_C.abi3.so` 全程回到
 `.s115/arms/build_c_acc`（md5 `2f8fbbb5`），`:8000` `/health` 200，
 systemd 单元 Restart=0、AdoptTimestamp 未变。唯一的候选臂在
 `.s117/arms/build_wp1`（md5 `e527b339`）+ env 默认关。
+
+> **已采纳（2026-11-23，S118）**：候选臂 `build_wp1` 已成为生产 `.so`，
+> `VLLM_DCU_FP8_GEMV_ROWS_HI=1` 进 `serve_deploy.sh` 默认值；同形状 A/B
+> C=2 step −11.1%、C=4 −14.0%（split+ROWS_HI 双臂合计）。见
+> [z100-s118-result.md](z100-s118-result.md)。
 
 ---
 

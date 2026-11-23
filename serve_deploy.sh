@@ -17,8 +17,11 @@
 #   + S115 GEMV 热循环指令削减：WP-B（EXACT M==MS + full-slice 守卫折叠，编译期）
 #     + WP-A（cpb==8 移位特化，env VLLM_DCU_FP8_GEMV_CPB_SHIFT）
 #   + S117 WP1 M-split rows 几何（env VLLM_DCU_FP8_GEMV_ROWS_HI，M=5..8 用 rows=8）
-#   生产 .so：vllm/_rocm_C.abi3.so -> .s115/arms/build_b（md5 c6b33c90）
-#   回滚点：  .s113/arms/build_s113（03d549bd）· .s97/build_phsr（adba0acb）
+#   + S117b split 路由（env VLLM_DCU_FP8_GEMV_SPLIT，8<M<=16 拆成 ceil(M/8) 次快路）
+#   + S118 TP4 并发解锁（MAX_SEQS=8 + capture [1,2,4,8,16,32]）
+#   生产 .so：vllm/_rocm_C.abi3.so -> .s117/arms/build_wp1（md5 e527b339）
+#   回滚点：  .s115/arms/build_c_acc（2f8fbbb5）· .s113/arms/build_s113（03d549bd）
+#             · .s97/build_phsr（adba0acb）
 #
 # 注意：systemd drop-in 仍带有同值 Environment=（full-graph/g2-ms16/drain），
 # 本文件与之处处同值，因此两种启动路径等价；有 root 后可删 drop-in。
@@ -30,11 +33,16 @@ cd /home/lyh/z100-vllm
 # 实测对照见 /mnt/game/tp2test/REPORT-tp2-vs-tp4.md（TP2 ≈ TP4 单流 72%、c=4 53%）。
 export TP="${TP:-2}"
 export DEVICES="${DEVICES:-$(seq -s, 0 $((TP - 1)))}"
-# S102：MAX_SEQS=2 是 TP2 + MTP 的安全上限。c=4 会组成 M=12 verify 批，
-# TP2 上该形状已实测输出与输入无关（ms2.conf 记录），不能只靠 systemd
-# drop-in 限制——手工 `bash serve_deploy.sh` 也必须同值，否则图的 capture
-# 集合（[1,2,4,8]）也覆盖不到 M=12。
-export MAX_SEQS="${MAX_SEQS:-2}"
+# ── 并发上限（S118，2026-11-23 采纳：TP 条件化）────────────────────────────
+# TP2 判据不变：k>=2 + M=12 verify 批实测损坏（ms2.conf 判例），保持 2。
+# TP4 判据：runs/conc-tp4-20261122 实测 C=8 无冻结无损坏、C<=2 逐位一致，
+# 放行 8；M=16/32 性能属 S117 内核范畴，本项只解锁运行域。
+# 回滚：MAX_SEQS=2 bash serve_deploy.sh（单次）或改本块默认值后 restart。
+if [ "${TP}" = "4" ]; then
+  export MAX_SEQS="${MAX_SEQS:-8}"
+else
+  export MAX_SEQS="${MAX_SEQS:-2}"
+fi
 
 # ── 运行时 / 图缓存 ─────────────────────────────────────────────────────────
 # S89 G2：MS16 臂的 graph cache 必须与旧根隔离，否则加载到 t1int8 期图。
@@ -59,9 +67,14 @@ export VLLM_S24_DYNK_LO="${VLLM_S24_DYNK_LO:-0}"
 # capture 跟着 verify 行数走（MAX_SEQS=2：draft 1/2 行 + verify 4/8 行）。
 # retention 必须整除 scheduler_block_size：k=3 -> 1632（k=2 是 1616）。
 _S102_SPEC='{"method":"mtp","num_speculative_tokens":3}'
-_S102_GRAPH='{"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":[1,2,4,8]}'
+# S118：capture 跟着 verify 行数走。TP4 的 MAX_SEQS=8 会组出 M=32 verify 批
+# （draft 8 行 + verify 32 行），故级联到 32；TP2 保持 S102 的 [1,2,4,8]。
+case "${TP}" in
+  4) _S118_GRAPH='{"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":[1,2,4,8,16,32]}' ;;
+  *) _S118_GRAPH='{"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":[1,2,4,8]}' ;;
+esac
 export SPEC_SET="${SPEC_SET:-${_S102_SPEC}}"
-export COMPILATION_CONFIG="${COMPILATION_CONFIG:-${_S102_GRAPH}}"
+export COMPILATION_CONFIG="${COMPILATION_CONFIG:-${_S118_GRAPH}}"
 export PREFIX_RETENTION_INTERVAL="${PREFIX_RETENTION_INTERVAL:-1632}"
 
 # ── 自定义 all-reduce（S33/S34，PCIe-only 4 rank）────────────────────────────
@@ -87,7 +100,13 @@ export VLLM_DCU_FP8_GEMV_CPB_SHIFT="${VLLM_DCU_FP8_GEMV_CPB_SHIFT:-1}"
 # 6/6 输出逐字相同（runs/s117-ms64/svc/）。采纳 = 本行默认值改 1 + 把
 # vllm/_rocm_C.abi3.so 指向 .s117/arms/build_wp1（e527b339）+ restart；
 # 只开这个 env 而不换 .so 是空操作（现役 .so 里没有这个旋钮）。
-export VLLM_DCU_FP8_GEMV_ROWS_HI="${VLLM_DCU_FP8_GEMV_ROWS_HI:-0}"
+export VLLM_DCU_FP8_GEMV_ROWS_HI="${VLLM_DCU_FP8_GEMV_ROWS_HI:-1}"
+# S117b split 路由（采纳默认 1）：8 < M <= SPLIT_MAX_M 的 verify 批拆成
+# ceil(M/8) 次现役 M<=8 快路调用，逐位等于分段单调用（G1 63/63，免签收）。
+# 服务实测 C=4 step 132.1->109.4 ms（-17.2%）、C=2 -9.1%（runs/s117b-split/）。
+# M=32（C=8@MS8）不适用（x0.97）——SPLIT_MAX_M=16 默认即实测边界。
+# 回滚 = 默认值改 0 再 restart（无 .so 变更）。
+export VLLM_DCU_FP8_GEMV_SPLIT="${VLLM_DCU_FP8_GEMV_SPLIT:-1}"
 export VLLM_DCU_FP16_GEMV_STREAM="${VLLM_DCU_FP16_GEMV_STREAM:-1}"  # S40-B1 lm_head
 # S103 WP-D：M=2..8 的 lm_head 单趟读（同一份权重只读一遍）。
 # 服务级实测：step 58.88 → 57.72 ms（-1.95%），TPOT 15.77 → 15.47。回滚 = 设 0。

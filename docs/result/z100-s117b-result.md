@@ -11,6 +11,12 @@
 stop + reset-failed；生产 unit 按用户指示保持停止（本轮开工即由用户停服独占 4 卡）。
 快照：`runs/s117b-split/svc_state.txt`。
 
+> **已采纳（2026-11-23，S118）**：分支 `s117b-split-verify` 已 merge 进主线
+> （`1f647abc3a`），`VLLM_DCU_FP8_GEMV_SPLIT=1` 进 `serve_deploy.sh` 默认值。
+> 生产形状（k=3、MAX_SEQS=8）上的同形状 A/B：C=4 step −14.0%、C=2 −11.1%、
+> C=8 不变。**口径提醒**：本文下面的 109.4/51.5/34.5 ms 是 k=2 + MAX_SEQS=4
+> 的服务臂，不是生产形状；见 [z100-s118-result.md](z100-s118-result.md) §4。
+
 ---
 
 ## 0. 结论
