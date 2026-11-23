@@ -1300,3 +1300,52 @@ def test_apply_weights_w8a16_full_path(w8a16_ops, default_vllm_config, monkeypat
     assert _rel_err(out_w8a16, ref_w8a16) < 1e-3
     # The two arms must not be accidentally identical (different math).
     assert not torch.equal(out_w8a8, out_w8a16)
+
+
+@pytest.mark.parametrize("m", [9, 12, 16])
+def test_block_w8a16_split_route_is_bitwise(w8a16_ops, monkeypatch, m):
+    """S117b split-verify route: 8 < M <= SPLIT_MAX_M must be served as ceil(M/8)
+    back-to-back GEMV calls on the shipped fast kernel.
+
+    The gate is bitwise, not a tolerance: the route only changes how many
+    launches cover the batch, never the per-row accumulation order, so a
+    rounded result would mean the route had silently reached a different
+    kernel (or mis-sliced the batch).
+    """
+    from vllm.model_executor.kernels.linear.scaled_mm import gfx906_fp8 as mod
+
+    torch.manual_seed(0)
+    fp8_dtype = torch.float8_e4m3fn
+    n, k = 384, 1024
+    a = torch.randn(m, k, device="cuda", dtype=torch.float16) * 0.5
+    w = torch.randn(n, k, device="cuda") * 0.02
+    w_q, w_s = _quantize_block(w, fp8_dtype, rows_per_group=BLOCK_N)
+    lut = w8a16_ops(fp8_dtype)
+
+    def route():
+        return mod._fp8_emu_mm_block_w8a16_impl(
+            a, w_q, w_s, lut, None, torch.float32, 64, 0, BLOCK_N, BLOCK_K
+        )
+
+    # Split off: the shipped tiled path, which is what M > GEMV-max does today.
+    monkeypatch.setattr(mod, "_SPLIT_ENABLED", False)
+    tiled = route()
+
+    # Split on: 8-row slices through the M <= 8 entry point.
+    monkeypatch.setattr(mod, "_SPLIT_ENABLED", True)
+    monkeypatch.setattr(mod, "_SPLIT_MAX_M", 16)
+    split = route()
+    manual = torch.cat(
+        [_w8a16(a[s:s + 8], w_q, w_s, lut) for s in range(0, m, 8)], dim=0
+    )
+    assert torch.equal(split, manual), "split route diverged from manual slices"
+    assert split.shape == (m, n)
+    # The tiled GEMM is a different accumulation order, so it is only required
+    # to agree numerically -- if it were bit-identical the route would not be
+    # changing anything and this test would be vacuous.
+    assert _rel_err(split, _reference_block_w8a16(a, w_q, w_s)) < 1e-5
+    assert not torch.equal(split, tiled)
+
+    # Above SPLIT_MAX_M the route must decline and leave the tiled path alone.
+    monkeypatch.setattr(mod, "_SPLIT_MAX_M", 8)
+    assert torch.equal(route(), tiled)

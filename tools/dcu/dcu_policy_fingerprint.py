@@ -417,6 +417,25 @@ KNOBS: list[dict] = [
              "auto rows=8 geometry (bit-identical, -14% at M=8)",
     ),
     dict(
+        name="VLLM_DCU_FP8_GEMV_SPLIT",
+        kind="bool",
+        default=False,
+        src="vllm/envs.py:280",
+        envs=True,
+        note="S117b WP-A: 8 < M <= SPLIT_MAX_M served as ceil(M/8) back-to-back "
+             "GEMV calls on the same weight (bit-identical to the M<=8 fast "
+             "path; TP4 M=16 1.99x, M=12 2.25x on the 7-shape blend)",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_SPLIT_MAX_M",
+        kind="int",
+        default=16,
+        src="vllm/envs.py:283",
+        envs=True,
+        note="S117b WP-A upper M of the split route; above it the tiled GEMM "
+             "serves (split gain falls to 0.97x at M=32)",
+    ),
+    dict(
         name="VLLM_DCU_FP8_GEMV_M1",
         kind="cxx_int",
         default=0,

@@ -271,6 +271,16 @@ if TYPE_CHECKING:
     # decode graph captures: leaving it out of ``compile_factors`` would let a
     # cached graph from the other setting replay (S89 incident mode).
     VLLM_DCU_FP8_GEMV_ROWS_HI: bool = False
+    # S117b WP-A: serve the W8A16 verify batch as ceil(M / 8) back-to-back GEMV
+    # launches on one weight pass each instead of one tiled GEMM.  Bit-identical
+    # to the M <= 8 fast path (same kernel, same per-row accumulation order) at
+    # the cost of one extra weight pass per slice: TP4 M=16 161.5 -> 81.2 ms
+    # (1.99x), M=24 231.0 -> 119.6 ms (1.93x).  Registered because it changes
+    # which kernels a decode graph captures (S89 cache-staleness mode).
+    VLLM_DCU_FP8_GEMV_SPLIT: bool = False
+    # Upper M the split route may claim; above it the tiled GEMM keeps serving
+    # (the split gain falls to 1.11x at M=32).
+    VLLM_DCU_FP8_GEMV_SPLIT_MAX_M: int = 16
     # Bypass the ``torch.ops.vllm.fp8_emu_mm*`` custom_op wrappers and call the
     # raw ``torch.ops._rocm_C`` kernel directly while eager.  The custom_op
     # exists only to give Dynamo a shape contract (S11k); under
@@ -1677,6 +1687,13 @@ environment_variables: dict[str, Callable[[], Any]] = {
     "VLLM_DCU_FP8_GEMV_ROWS_HI": lambda: (
         os.getenv("VLLM_DCU_FP8_GEMV_ROWS_HI", "False").lower() in
         ("true", "1")
+    ),
+    # S117b WP-A split-verify route (see the field notes).
+    "VLLM_DCU_FP8_GEMV_SPLIT": lambda: (
+        os.getenv("VLLM_DCU_FP8_GEMV_SPLIT", "False").lower() in ("true", "1")
+    ),
+    "VLLM_DCU_FP8_GEMV_SPLIT_MAX_M": lambda: int(
+        os.getenv("VLLM_DCU_FP8_GEMV_SPLIT_MAX_M", "16")
     ),
     # gfx906 fp8 emulation call-path shortcuts (see the annotations above).
     # Default OFF so both the compile-safe custom_op path and the unfused

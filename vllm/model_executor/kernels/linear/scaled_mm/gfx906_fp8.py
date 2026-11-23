@@ -82,6 +82,20 @@ logger = init_logger(__name__)
 # threshold inside the kernel (which clamps the same variable).
 _GEMV_MS_MAX = 8
 _GEMV_MAX_M = min(max(envs.VLLM_DCU_FP8_GEMV_MAX_M, 0), _GEMV_MS_MAX)
+# S117b WP-A: serve the 8 < M <= _SPLIT_MAX_M W8A16 calls as ceil(M / chunk)
+# back-to-back GEMV launches on the same weight instead of one tiled GEMM.
+#
+# The tiled GEMM is M-flat but grid-starved on the TP4 shards (S117 WP0 §3:
+# its time is (K / 128) * 6.8 us and independent of N, i.e. 40 serial K steps
+# with 2-16 blocks).  Splitting the batch into M <= kMsMax GEMV calls reuses
+# the shipped fast kernel unchanged, so each slice is bit-identical to the M<=8
+# path (no new accumulation order, no sign-off) at the cost of one extra weight
+# pass per slice: S117 measured 161.5 -> 81.2 ms at M=16 (1.99x) and 231.0 ->
+# 119.6 ms at M=24 (1.93x) on the 7-shape TP4 blend.
+#
+# Default off; the M <= _GEMV_MAX_M path is untouched in either setting.
+_SPLIT_ENABLED = envs.VLLM_DCU_FP8_GEMV_SPLIT
+_SPLIT_MAX_M = max(envs.VLLM_DCU_FP8_GEMV_SPLIT_MAX_M, 0)
 # GEMV threads per block: tuned value from the INT8 sdot4 project (power of two).
 _GEMV_THREADS = 64
 # Activation absmax floor passed to the fused quant+GEMM entry.  Must equal
@@ -504,6 +518,25 @@ def _fp8_emu_mm_block_impl(
     )
 
 
+def _split_eligible(a: torch.Tensor) -> bool:
+    """Whether this call takes the S117b split-verify route (runtime M branch).
+
+    Args:
+        a: Activations, ``[M, K]`` float16.
+
+    Returns:
+        True when the split route is on and ``M`` is inside its window.
+
+    """
+    return (
+        _SPLIT_ENABLED
+        and _GEMV_MS_MAX > 0
+        and a.shape[0] <= _SPLIT_MAX_M
+        and a.shape[1] % 8 == 0
+        and a.is_contiguous()
+    )
+
+
 def _fp8_emu_mm_block_w8a16_impl(
     a: torch.Tensor,
     w: torch.Tensor,
@@ -519,10 +552,11 @@ def _fp8_emu_mm_block_w8a16_impl(
     """Issue the W8A16 block-scaled kernel for one ``[M, K] x [N, K]`` call.
 
     ``a`` is fp16 and is *not* quantized; there is no activation scale.  The
-    M branch (decode GEMV/stream vs tiled GEMM) stays inside the opaque body so
-    Dynamo never sees a symbolic-M branch (S11k); the decode arm always passes
-    cfg 0 (the kernel's auto rule picks the exact-M decode tile), so a prefill
-    tile chosen for a large-M layer can never leak into a decode call.
+    M branch (decode GEMV/stream vs tiled GEMM, plus the S117b split route) stays
+    inside the opaque body so Dynamo never sees a symbolic-M branch (S11k); the
+    decode arm always passes cfg 0 (the kernel's auto rule picks the exact-M
+    decode tile), so a prefill tile chosen for a large-M layer can never leak
+    into a decode call.
 
     Args:
         a: Activations, ``[M, K]`` float16, contiguous.
@@ -544,6 +578,15 @@ def _fp8_emu_mm_block_w8a16_impl(
         return torch.ops._rocm_C.fp8_emu_gemm_block_w8a16(
             a, w, w_s, lut, bias, out_dtype, nthreads, 0, block_n, block_k
         )
+    if _split_eligible(a):
+        parts = [
+            torch.ops._rocm_C.fp8_emu_gemm_block_w8a16(
+                a[s0:s0 + _GEMV_MS_MAX], w, w_s, lut, bias, out_dtype,
+                nthreads, 0, block_n, block_k,
+            )
+            for s0 in range(0, a.shape[0], _GEMV_MS_MAX)
+        ]
+        return torch.cat(parts, dim=0) if len(parts) > 1 else parts[0]
     return torch.ops._rocm_C.fp8_emu_gemm_block_w8a16(
         a, w, w_s, lut, bias, out_dtype, nthreads, cfg, block_n, block_k
     )
