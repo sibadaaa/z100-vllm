@@ -1,0 +1,36 @@
+== T2 acceptance matrix, k=3 (cap tok/step = 4.0) ==
+-- face = split (production SPLIT=1) --
+  ids  split             C=1 M= 4 step   37.51 ms  tok/step 2.928 (73.2% of cap)  极差 0.017 [PASS]  agg(meas)   78.1  agg@cap  106.6  err 0
+  ids  split             C=2 M= 8 step   58.18 ms  tok/step 3.901 (97.5% of cap)  极差 0.030 [PASS]  agg(meas)  134.1  agg@cap  137.5  err 0
+  ids  split             C=4 M=16 step  120.81 ms  tok/step 3.791 (94.8% of cap)  极差 0.207 [FAIL]  agg(meas)  125.5  agg@cap  132.4  err 0
+  ids  split             C=8 M=32 step  148.96 ms  tok/step 3.406 (85.1% of cap)  极差 0.111 [PASS]  agg(meas)  182.9  agg@cap  214.8  err 0
+  text split             C=1 M= 4 step   37.38 ms  tok/step 2.747 (68.7% of cap)  极差 0.000 [PASS]  agg(meas)   73.5  agg@cap  107.0  err 0
+  text split             C=2 M= 8 step   57.73 ms  tok/step 2.656 (66.4% of cap)  极差 0.118 [PASS]  agg(meas)   92.0  agg@cap  138.6  err 0
+  text split             C=4 M=16 step  120.28 ms  tok/step 2.713 (67.8% of cap)  极差 0.001 [PASS]  agg(meas)   90.2  agg@cap  133.0  err 0
+  text split             C=8 M=32 step  149.28 ms  tok/step 2.688 (67.2% of cap)  极差 0.015 [PASS]  agg(meas)  144.1  agg@cap  214.4  err 0
+-- face = tiled (SPLIT=0, M=16 only; S121 go/no-go input) --
+  ids  tiled             C=4 M=16 step  141.05 ms  tok/step 3.732 (93.3% of cap)  极差 0.089 [PASS]  agg(meas)  105.8  agg@cap  113.4  err 0
+  text tiled             C=4 M=16 step  140.09 ms  tok/step 2.672 (66.8% of cap)  极差 0.010 [PASS]  agg(meas)   76.3  agg@cap  114.2  err 0
+
+== T2 headline: A(k=3, prompt, M=16, face=tiled) ==
+  ids  face tiled: A = 3.732  (agg all-live 100.4 tok/s)
+  text face tiled: A = 2.672  (agg all-live 73.4 tok/s)
+  design read (S121): the立项 line was A=3.5 -> agg 154 and A=3.18 -> agg 140 for the slice512 arm
+    A=3.732: slice512 立项线位于 3.5 侧以上
+    A=2.672: slice512 立项线位于 3.18 以下
+
+== T2 gate failures (each cell needs >=2 reps, spread <=0.15) ==
+  ids split  C=4: spread 0.207 > 0.15, per-rep means [3.894, 3.688]
+  cause (checked in the per-stream data, see the note in
+  CALIBRATION.md 2.1): one stream in that rep accepted at 2.99
+  while its peers sat at 3.84-3.93 -- a greedy-path divergence on a
+  single stream, not a step-time or dispatch difference (the step
+  p50 is identical across the two reps).
+
+== T2 mechanism: why the text face accepts less ==
+  ids : 3.732 tok/step of cap 4.0 = 93.3%; step 141.05 ms (step is prompt-class independent: 0.00 ms apart)
+  text: 2.672 tok/step of cap 4.0 = 66.8%; step 140.09 ms (step is prompt-class independent: 0.96 ms apart)
+
+== cross-check: split vs tiled at M=16 (same lifecycle, SPLIT env) ==
+  ids : split step 120.81 vs tiled 141.05  (-14.3%)  tok/step 3.791 vs 3.732
+  text: split step 120.28 vs tiled 140.09  (-14.1%)  tok/step 2.713 vs 2.672
