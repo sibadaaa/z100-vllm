@@ -16,6 +16,7 @@
 #   + S106 decode int8-KV HIP 内环 TP2 放行（有损数值面已实测签收）
 #   + S115 GEMV 热循环指令削减：WP-B（EXACT M==MS + full-slice 守卫折叠，编译期）
 #     + WP-A（cpb==8 移位特化，env VLLM_DCU_FP8_GEMV_CPB_SHIFT）
+#   + S117 WP1 M-split rows 几何（env VLLM_DCU_FP8_GEMV_ROWS_HI，M=5..8 用 rows=8）
 #   生产 .so：vllm/_rocm_C.abi3.so -> .s115/arms/build_b（md5 c6b33c90）
 #   回滚点：  .s113/arms/build_s113（03d549bd）· .s97/build_phsr（adba0acb）
 #
@@ -80,6 +81,13 @@ export VLLM_DCU_FP8_GEMV_WA="${VLLM_DCU_FP8_GEMV_WA:-1}"            # S41-A1 who
 # S115 WP-A：cpb==8 移位特化（G1 逐位一致；kernel M=4 +3.12%，A 边际 +2.49%）。
 # 服务级 A 边际实测 ITL −1.84%（runs/s115-launch/）。回滚 = 默认值改 0 再 restart。
 export VLLM_DCU_FP8_GEMV_CPB_SHIFT="${VLLM_DCU_FP8_GEMV_CPB_SHIFT:-1}"
+# S117 WP1 候选（**默认关**）：rows 覆盖只作用于 M<=4（单流 decode），M=5..8 的
+# verify 批回到 auto 规则的 rows=8/nt=512。逐位一致（G1 49/49），kernel 级
+# M=8 −14.2%、M=5 −17.3%；服务级 C=2（M=8 verify）step −10.0%、tok/s +7.4%，
+# 6/6 输出逐字相同（runs/s117-ms64/svc/）。采纳 = 本行默认值改 1 + 把
+# vllm/_rocm_C.abi3.so 指向 .s117/arms/build_wp1（e527b339）+ restart；
+# 只开这个 env 而不换 .so 是空操作（现役 .so 里没有这个旋钮）。
+export VLLM_DCU_FP8_GEMV_ROWS_HI="${VLLM_DCU_FP8_GEMV_ROWS_HI:-0}"
 export VLLM_DCU_FP16_GEMV_STREAM="${VLLM_DCU_FP16_GEMV_STREAM:-1}"  # S40-B1 lm_head
 # S103 WP-D：M=2..8 的 lm_head 单趟读（同一份权重只读一遍）。
 # 服务级实测：step 58.88 → 57.72 ms（-1.95%），TPOT 15.77 → 15.47。回滚 = 设 0。
