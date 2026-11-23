@@ -1,0 +1,28 @@
+[wp4] === start 2026-11-23T08:44:38+00:00
+[wp4] root -> /mnt/game/vllm-cache-g2 (/mnt/game/vllm-cache-g2)
+[wp4] health 200 after 215s
+[wp4] cold start 215s
+[conc=4 rep=0] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 118.172, "agg_tps_sum_streams": 125.058, "mean_tpot_ms": 31.99, "mean_stream_tps": 31.265, "mean_step_p50_ms": 120.92, "mean_tok_per_step": 3.778, "mean_ttft_ms": 6901.328, "max_decode_ms": 16623.958}
+[conc=4 rep=1] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 118.543, "agg_tps_sum_streams": 126.97, "mean_tpot_ms": 31.555, "mean_stream_tps": 31.742, "mean_step_p50_ms": 120.864, "mean_tok_per_step": 3.688, "mean_ttft_ms": 6741.388, "max_decode_ms": 17276.033}
+[conc=4 rep=2] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 104.198, "agg_tps_sum_streams": 117.028, "mean_tpot_ms": 34.373, "mean_stream_tps": 29.257, "mean_step_p50_ms": 120.768, "mean_tok_per_step": 3.426, "mean_ttft_ms": 6760.928, "max_decode_ms": 19039.233}
+wrote /home/lyh/z100-vllm/runs/s119-m0/root_g2a.json
+[wp4] wrote root_g2a.json
+[wp4] root -> /mnt/game/vllm-cache-s119fresh (/mnt/game/vllm-cache-s119fresh)
+[wp4] health 200 after 346s
+[wp4] cold start 346s
+[conc=4 rep=0] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 118.946, "agg_tps_sum_streams": 125.77, "mean_tpot_ms": 31.839, "mean_stream_tps": 31.443, "mean_step_p50_ms": 120.993, "mean_tok_per_step": 3.779, "mean_ttft_ms": 6930.695, "max_decode_ms": 17217.929}
+[conc=4 rep=1] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 112.405, "agg_tps_sum_streams": 123.888, "mean_tpot_ms": 32.341, "mean_stream_tps": 30.972, "mean_step_p50_ms": 120.998, "mean_tok_per_step": 3.644, "mean_ttft_ms": 6744.874, "max_decode_ms": 17615.08}
+[conc=4 rep=2] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 104.803, "agg_tps_sum_streams": 116.509, "mean_tpot_ms": 34.651, "mean_stream_tps": 29.127, "mean_step_p50_ms": 120.977, "mean_tok_per_step": 3.336, "mean_ttft_ms": 6677.314, "max_decode_ms": 19541.071}
+wrote /home/lyh/z100-vllm/runs/s119-m0/root_fresh.json
+[wp4] wrote root_fresh.json
+[wp4] root -> /mnt/game/vllm-cache-g2 (/mnt/game/vllm-cache-g2)
+[wp4] health 200 after 225s
+[wp4] cold start 225s
+[conc=4 rep=0] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 128.279, "agg_tps_sum_streams": 128.758, "mean_tpot_ms": 31.067, "mean_stream_tps": 32.189, "mean_step_p50_ms": 120.927, "mean_tok_per_step": 3.894, "mean_ttft_ms": 6728.535, "max_decode_ms": 15964.641}
+[conc=4 rep=1] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 118.338, "agg_tps_sum_streams": 126.39, "mean_tpot_ms": 31.696, "mean_stream_tps": 31.598, "mean_step_p50_ms": 121.06, "mean_tok_per_step": 3.692, "mean_ttft_ms": 6689.321, "max_decode_ms": 17306.135}
+[conc=4 rep=2] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 104.951, "agg_tps_sum_streams": 116.673, "mean_tpot_ms": 34.602, "mean_stream_tps": 29.168, "mean_step_p50_ms": 120.852, "mean_tok_per_step": 3.336, "mean_ttft_ms": 6679.2, "max_decode_ms": 19513.641}
+wrote /home/lyh/z100-vllm/runs/s119-m0/root_g2b.json
+[wp4] wrote root_g2b.json
+[wp4] root -> /mnt/game/vllm-cache-g2 (/mnt/game/vllm-cache-g2)
+[wp4] health 200 after 216s
+[wp4] === done 2026-11-23T09:06:02+00:00

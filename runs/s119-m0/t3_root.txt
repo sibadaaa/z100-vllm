@@ -1,0 +1,28 @@
+== T3 rounds (C=4, 2048in/512out, 3 reps each, one lifecycle) ==
+  g2a   n=3 step 120.92/120.86/120.77 ms  med 120.86  intra-round spread 0.15 ms (0.126%)  tok/step med 3.688
+  fresh n=3 step 120.99/121.00/120.98 ms  med 120.99  intra-round spread 0.02 ms (0.018%)  tok/step med 3.644
+  g2b   n=3 step 120.93/121.06/120.85 ms  med 120.93  intra-round spread 0.21 ms (0.172%)  tok/step med 3.692
+
+== pre-registered rule ==
+  |med(g2) - med(fresh)| = 0.13 ms (0.107%)
+  2 x max(intra-round spread) = 0.30 ms
+  verdict: NO CONCLUSION -> production root stays g2
+
+== g2 repeatability across the two g2 rounds (same root) ==
+  g2a med 120.86 vs g2b med 120.93 = 0.06 ms (0.052%)
+  g2/fresh difference 0.13 ms vs g2/g2 repeatability 0.06 ms -> root effect is inside the noise
+
+== cold-start proxy (the only measurable form of the 133 GB scan) ==
+  start 1: 215 s
+  start 2: 346 s
+  start 3: 225 s
+  spread 215-346 s = 60.9%
+
+== root transitions recorded in the log ==
+  [wp4] root -> /mnt/game/vllm-cache-g2 (/mnt/game/vllm-cache-g2)
+  [wp4] root -> /mnt/game/vllm-cache-s119fresh (/mnt/game/vllm-cache-s119fresh)
+  [wp4] root -> /mnt/game/vllm-cache-g2 (/mnt/game/vllm-cache-g2)
+  [wp4] root -> /mnt/game/vllm-cache-g2 (/mnt/game/vllm-cache-g2)
+
+== sanity: is the fresh round really reading a different root? ==
+  the two medians differ by 0.13 ms while the intra-round spreads are 0.15/0.02 ms, and the cold-start times differ by 131 s (a cold root must rebuild the compile cache; a warm one must not)
