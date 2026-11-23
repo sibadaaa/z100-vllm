@@ -1109,6 +1109,247 @@ KNOBS: list[dict] = [
         post="auto_model",
         note="auto = split_projections ? 1 : 0",
     ),
+    # ---- S119 WP0: the remaining @raw names (S118 §2.4 debt) --------------
+    # The five S118-era leaks first, then the rest of the tree the coverage
+    # scan already saw.  Each src is the primary *consumer* read, not the
+    # envs.py registry field: a name registered for worker inheritance but
+    # parsed inline by its consumer (the ATTN block) must point at the
+    # consumer or the entry documents the wrong parser.
+    dict(
+        name="VLLM_DCU_FP16_GEMV_MN",
+        kind="bool",
+        default=False,
+        src="vllm/envs.py:1675",
+        envs=True,
+        note="S103 WP-D: 1..8 token lm_head GEMV, one weight pass per step",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_DECODE_HIP_INNER",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:224",
+        note="S53-ATTN HIP inner loop; read live per dispatch. The envs.py "
+             "field only registers it for worker inheritance (no getter)",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_PREFILL_HIP_INNER",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:236",
+        note="S56 WP3 long-context prefill through the same HIP inner loop",
+    ),
+    dict(
+        name="VLLM_GFX906_CONV_PREFILL_DRAIN",
+        kind="bool",
+        default=False,
+        src="vllm/model_executor/layers/mamba/ops/causal_conv1d.py:51",
+        note="S51 launch-safety stream drain after each prefill conv",
+    ),
+    dict(
+        name="VLLM_GFX906_MAMBA_PARTIAL_TAIL_SPLIT",
+        kind="bool",
+        default=True,
+        src="vllm/v1/core/sched/scheduler.py:92",
+        params={"mode": "not_off"},
+        note="S100b: 1 keeps the partial-tail SSM checkpoint stop (production)",
+    ),
+    # ---- remaining GEMV / GEMM arm gates (csrc/rocm/fp8_emu_gemm.cu) -----
+    dict(
+        name="VLLM_DCU_FP8_GEMV_CPL",
+        kind="cxx_int",
+        default=1,
+        src="csrc/rocm/fp8_emu_gemm.cu:713",
+        post="gemv_cpl",
+        note="S105 dot2 chains per row: only 2/4 honored, else 1",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_CHAINS",
+        kind="cxx_int",
+        default=1,
+        src="csrc/rocm/fp8_emu_gemm.cu:733",
+        post="gemv_chains",
+        note="S103 WP-C: >=4 -> four chains of two, else the 8-deep chain",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_PK",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:756",
+        post="cxx_flag",
+        note="fp16-pair MAC arm for M >= 2",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_WHOLEA_M",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:2331",
+        post="cxx_flag",
+        note="S104 WP-B whole-A M-flat decode arm (M 2..8, LDS gated)",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_WHOLEA_M8",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:2796",
+        post="cxx_flag",
+        note="S107/S108 M8 whole-A arm; priority below WHOLEA_M8_LF",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_WHOLEA_M8_LF",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:2875",
+        post="cxx_flag",
+        note="S108 LUT-free widen on top of the M8 whole-A arm (wins if set)",
+    ),
+    # ---- INT8 (v_dot4) decode arms ---------------------------------------
+    dict(
+        name="VLLM_DCU_INT8_WHOLEA",
+        kind="bool",
+        default=False,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_sdot4.py:102",
+        params={"mode": "in_set", "accept": "1,true,on"},
+        note="S105 WP-B3 whole-row activation int8 decode arm; import-time",
+    ),
+    dict(
+        name="VLLM_DCU_INT8_WHOLEA_NT",
+        kind="int",
+        default=256,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_sdot4.py:107",
+        note="threads/block of the whole-row arm",
+    ),
+    dict(
+        name="VLLM_DCU_INT8_WHOLEA_ROWS",
+        kind="int",
+        default=0,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_sdot4.py:108",
+        note="W rows/CTA override; 0 = kernel default",
+    ),
+    dict(
+        name="VLLM_DCU_INT8_WHOLEA_MAX_KIB",
+        kind="int",
+        default=56,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_sdot4.py:109",
+        note="LDS gate in KiB; the cxx copy floors it at 56 when <= 0",
+    ),
+    dict(
+        name="VLLM_DCU_W8A16_INT8",
+        kind="bool",
+        default=False,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_sdot4.py:138",
+        params={"mode": "in_set", "accept": "1,true,on"},
+        note="S110 W8A16-int8 datapath swap (starts an error if the .so lacks "
+             "w8a16_sdot4i_gemv_wholea); import-time",
+    ),
+    dict(
+        name="VLLM_DCU_W8A16_INT8_NT",
+        kind="int",
+        default=512,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_sdot4.py:143",
+    ),
+    dict(
+        name="VLLM_DCU_W8A16_INT8_ROWS",
+        kind="int",
+        default=8,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_sdot4.py:144",
+    ),
+    dict(
+        name="VLLM_DCU_W8A16_INT8_MAX_KIB",
+        kind="cxx_int",
+        default=56,
+        src="csrc/rocm/w8a8_sdot4.cu:922",
+        post="pos_or_default",
+        note="LDS budget: <= 0 falls back to 56 KiB",
+    ),
+    dict(
+        name="VLLM_DCU_W8A16_INT8_MODE",
+        kind="cxx_int",
+        default=2,
+        src="csrc/rocm/w8a8_sdot4.cu:947",
+        post="mode0_2",
+        note="A-source: 0 global per (m, chunk), 1 whole-A tile, 2 1024 slice",
+    ),
+    dict(
+        name="VLLM_DCU_W8A16_INT8_BUF",
+        kind="cxx_int",
+        default=0,
+        src="csrc/rocm/w8a8_sdot4.cu:957",
+        post="buf0_2",
+        note="S112 WP-B: 0 auto, 1/2 double-buffered A staging slots",
+    ),
+    dict(
+        name="VLLM_DCU_W8A16_INT8_SLICE",
+        kind="cxx_int",
+        default=0,
+        src="csrc/rocm/w8a8_sdot4.cu:963",
+        post="slice_1024",
+        note="A-stage granularity: 1024/2048 honored, 0 = auto",
+    ),
+    dict(
+        name="VLLM_DCU_NO_PIN_MEMORY",
+        kind="bool",
+        default=False,
+        src="vllm/platforms/rocm.py:800",
+        params={"mode": "eq_1"},
+        note="memcpy staging without pinned host buffers (== '1' only)",
+    ),
+    # ---- attention decode/prefill tuning knobs ----------------------------
+    dict(
+        name="VLLM_GFX906_ATTN_DECODE_STAGES",
+        kind="int_e",
+        default=0,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:189",
+        note="S53 num_stages for the decode 3D launch; 0/1 keep the serial loop",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_DECODE_PREFETCH_BT",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:191",
+        note="S53 D1: block-table ids one tile ahead",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_DECODE_LINEAR_BT",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:194",
+        note="S53 D2: caller guarantees phys = first_block + page_idx",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_DECODE_TILE",
+        kind="int_e",
+        default=0,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:196",
+        note="decode 3D TILE_SIZE override; 0 = heuristic",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_DECODE_MERGE_QTILES",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:205",
+        note="S53 P1: one CTA per (kv_head, segment) for 2-q-tile verify",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_DECODE_SEGM_FP16",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:150",
+        note="S114 WP-3 fp16 segment workspace (|d| <= 1e-3 gate)",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_PREFILL_SEGM_FP16",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:133",
+        note="S56 WP2 fp16 prefill segment workspace",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_PREFILL_MERGE_QTOK",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:245",
+        note="S68 WP-A1: one CTA covers 16 query tokens of one q head",
+    ),
 ]
 
 # Compile-time caps: not env knobs, but they bound the policy and a rebuilt
@@ -1202,6 +1443,13 @@ def _parse(kind: str, raw: str | None, default, params: dict | None) -> object:
         mode = (params or {}).get("mode", "in_true")
         if mode == "in_true":
             return raw.lower() in TRUE_TOKENS
+        if mode == "in_set":
+            # Consumers that accept a narrower token set than TRUE_TOKENS
+            # (e.g. vllm/envs.py getters that only match "true"/"1").
+            accept = (params or {}).get("accept", "")
+            return raw.strip().lower() in {
+                tok.strip().lower() for tok in accept.split(",") if tok.strip()
+            }
         if mode == "not_off":
             return raw.strip().lower() not in FALSE_TOKENS
         if mode == "ne_zero":
@@ -1510,6 +1758,37 @@ def _post_stream2_rows(value, raw, ctx):
     return (value if value in (8, 16, 32) else 64), []
 
 
+def _post_gemv_cpl(value, raw, ctx):
+    # csrc/rocm/fp8_emu_gemm.cu gemv_cpl(): only 2/4 honored, everything else
+    # (including unset) collapses to the shipped single-chain dispatch.
+    return (value if value in (2, 4) else 1), []
+
+
+def _post_gemv_chains(value, raw, ctx):
+    # csrc/rocm/fp8_emu_gemm.cu gemv_chains(): >= 4 selects four chains of two.
+    return (4 if value >= 4 else 1), []
+
+
+def _post_pos_or_default(value, raw, ctx):
+    # csrc/rocm/w8a8_sdot4.cu LDS budgets: kib > 0 ? kib : 56.
+    return (value if value > 0 else 56), []
+
+
+def _post_mode0_2(value, raw, ctx):
+    # csrc/rocm/w8a8_sdot4.cu A-source mode: 0/1/2 honored, else 2 (slice).
+    return (value if value in (0, 1, 2) else 2), []
+
+
+def _post_buf0_2(value, raw, ctx):
+    # csrc/rocm/w8a8_sdot4.cu BUF: 1/2 select double buffering, else 0 (auto).
+    return (value if value in (1, 2) else 0), []
+
+
+def _post_slice_1024(value, raw, ctx):
+    # csrc/rocm/w8a8_sdot4.cu SLICE: 1024/2048 honored, else 0 (auto).
+    return (value if value in (1024, 2048) else 0), []
+
+
 POSTS = {
     "arch_auto": _post_arch_auto,
     "bf16_policy": _post_bf16_policy,
@@ -1536,6 +1815,12 @@ POSTS = {
     "cxx_int": _post_cxx_int,
     "splitk": _post_splitk,
     "stream2_rows": _post_stream2_rows,
+    "gemv_cpl": _post_gemv_cpl,
+    "gemv_chains": _post_gemv_chains,
+    "pos_or_default": _post_pos_or_default,
+    "mode0_2": _post_mode0_2,
+    "buf0_2": _post_buf0_2,
+    "slice_1024": _post_slice_1024,
 }
 
 
