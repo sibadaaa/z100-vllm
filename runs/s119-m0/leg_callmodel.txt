@@ -1,0 +1,20 @@
+== DESIGN §1.3 call model (7 shapes) ==
+  calls/step 400, Σ us×calls = 174.83 ms/step
+  mean per-call 437.1 us, blended 34.8 GB/s
+
+== the same production step batch, from the S117 trace ==
+  steps annotated 8; fp8 tiled-GEMM calls 2080 = 260.0/step
+    template 32, 32, 64, 2, 4, c10::Half                calls  1560 (195.0/step)  mean   255.1 us
+    template 64, 32, 64, 2, 4, c10::Half                calls   520 ( 65.0/step)  mean   835.4 us
+  total 832.41 ms over 8 steps = 104.05 ms/step
+  mean per-call in service 400.2 us  vs model 437.1 us  (-8.4%)
+
+  calls/step: trace 260.0 vs model 400 = 0.650x
+  per-step:   trace 104.05 ms vs model 174.83 ms = 0.595x
+  -> the gap is the CALL COUNT, not the per-call time (B, not A).
+
+== consequence for the M=32 leg ==
+  production step (C=8)       148.96 ms
+  trace tiled-GEMM leg/step   104.05 ms -> rest  44.91 ms (30.1%)
+  micro leg (call model)      174.83 ms -> rest -25.87 ms (negative: impossible)
+  model calls that would match the trace: 238.1 (trace measured 260.0)
