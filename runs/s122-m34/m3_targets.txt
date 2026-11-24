@@ -1,0 +1,39 @@
+== M3 re-anchor: production stack (S121 adopted), k=3, two cold starts ==
+  per-C medians of probe_conc (ids face, 2048 prompt / 512 gen, 2 reps per arm)
+   C  step ms   vs S118  tok/step  step-model  all-live  +S121 rest
+   1    36.75     -2.0%     3.946       107.4     106.0           -
+   2    57.30     -0.9%     3.931       137.2     136.9           -
+   4   102.37    -15.3%     3.533       138.1     126.3           -
+   8   142.23     -4.2%     3.537       198.9     165.9       38.18
+
+  (all four C are now at or under the S118 §5 targets; the C=8 rest column is the only
+   row where a trace leg exists, so it is the only row that can be decomposed.)
+
+== distance to the 500 gate (M3), per C ==
+   C  A used  step now  step needed  shortfall  needed cut
+   1   3.946     36.75       7.89 ms     28.85 ms       4.66x
+   2   3.931     57.30      15.72 ms     41.58 ms       3.64x
+   4   3.533    102.37      28.27 ms     74.11 ms       3.62x
+   8   3.456    142.23      55.30 ms     86.94 ms       2.57x
+
+  C=8 in detail: step 142.23 = leg 104.05 + rest 38.18 ms;
+  the 500 line at A=3.456 needs step <= 55.30 ms, so the LEG alone (104.05) is
+  1.88x the whole budget. A rest-only win is mathematically impossible
+  (rest would have to be -48.75 ms).
+
+== the all-live alternative line (450) ==
+  this line is a C=8 statement only (a single stream cannot emit 450 tok/s on this stack:
+  C=1 all-live is 106), so the C<8 rows are shown for context, not as gate results.
+  C=1: all-live  106.0  n/a   -  (0.24x of 450)
+  C=2: all-live  136.9  n/a   -  (0.30x of 450)
+  C=4: all-live  126.3  n/a   -  (0.28x of 450)
+  C=8: all-live  165.9  GATE  FAIL  (0.37x of 450)
+
+== reading ==
+  M3 remains CLOSED.  C=8 is at 198.9 t/s step-model (-60% vs 500) and 165.9 all-live (-63% vs 450):
+  both lines miss by roughly a factor of two, not by a few percent.
+  The binding constraint is the WEIGHT LEG, not rest: at the design's own M=40 target
+  (135 GB/s) k=4 reaches 426 t/s, still under 500 -- which is why M4 was closed in WP0
+  rather than pursued.
+
+wrote /home/lyh/z100-vllm/runs/s122-m34/m3_targets.json

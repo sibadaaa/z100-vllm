@@ -1,0 +1,29 @@
+{
+ "pre_registered_verdict": "no_instantiation",
+ "break_even_bw_gbs": 42.2,
+ "gate5_bw_gbs": 44.9,
+ "family_decay_per_doubling": 0.547,
+ "predicted_m40_bw_gbs": 44.5,
+ "predicted_m40_agg": 202.8,
+ "measured_k3_agg": 194.4,
+ "predicted_net_vs_k3_pct": 4.3,
+ "tiled_m40_step_ms": 271.5,
+ "tiled_m40_agg": 130.6,
+ "feasibility": {
+  "cap_ok": {
+   "1024": false,
+   "512": true,
+   "256": true
+  }
+ },
+ "measured_recheck": {
+  "available": true,
+  "measured_step_ms": 237.86,
+  "implied_leg_ms": 199.67,
+  "implied_bw_gbs": 30.5,
+  "breakeven_bw_gbs": 42.2,
+  "gate5_bw_gbs": 44.9,
+  "shortfall_x": 1.47,
+  "net_at_c8_pct": -23.3
+ }
+}

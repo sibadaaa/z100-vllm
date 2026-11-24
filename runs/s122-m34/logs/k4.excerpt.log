@@ -1,0 +1,8 @@
+### arm k4 — config lines (full log stays untracked: arm_k4.log)
+spec: num_spec_tokens=4
+capture (as passed): cudagraph_capture_sizes': [1, 2, 4, 8, 16, 32, 40]
+retention: prefix_cache_retention_interval': 1664
+block size: Setting attention block size to 1664
+lcm: kv lcm block sizes 1664
+engine acceptance (shutdown flush): Mean acceptance length: 3.77
+arm env overrides: [arm 10:32:14] k4: k=4 retention=1664 capture=[1,2,4,8,16,32,40] cache=/mnt/game/vllm-cache-g2

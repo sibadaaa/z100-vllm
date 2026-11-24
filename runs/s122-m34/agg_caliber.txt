@@ -1,0 +1,26 @@
+== the two calibers, recomputed from raw JSON ==
+  case                    C    step  tok/st step-model sum-streams  all-live  published  matches
+  S120 merged C=8 ids     8  143.00   3.590      200.8       182.8     152.0 200.8 agg id  step_model (delta +0.0%)
+  S120 merged C=8 text    8  142.17   2.711      152.6       152.1     140.1 152.6 agg text  step_model (delta -0.0%)
+  S121 E1 C=8 (kib512)    8  143.00   3.586      200.6       191.5     162.3 162.3 C=8 agg  all_live (delta -0.0%)
+  S121 E1b C=8            8  142.98   3.499      195.7       182.0     152.2 152.2 C=8 agg  all_live (delta +0.0%)
+  S121 E5 C=8             8  142.24   3.580      201.3       190.4     160.7 160.7 C=8 agg  all_live (delta +0.0%)
+  S121 E1E5 C=8           8  142.24   3.512      197.5       184.3     160.0 160.0 C=8 agg  all_live (delta -0.0%)
+  S121 E5 C=4             4  102.80   3.616      140.7       143.0     129.3          -  
+
+  ramp factor (sum-streams / all-live) at C=8 = 1.196  -> all-live under-reads the steady-state rate by 16.4%
+  cause: every stream's own decode window starts at its first chunk and ends at its last;
+         the wave window (max end - min start) also contains the ramp-in (neighbours
+         still prefilling) and the drain (fast streams already done). 8 streams x 512
+         gen = ~25 s of decode, so a 2 s skew is already 8% of the window.
+
+== reading ==
+  1. S120's 200.8 is the STEP-MODEL caliber (C*A/step), S121's 162.3 is the ALL-LIVE caliber.
+     They are not contradictory: same stack, two formulas, -19.2% apart.
+  2. The S122 design's pass rule already anticipates this: 'step-model >= 500' AND
+     'all-live >= 450' with the stated 15-20% tail loss. Measured tail loss here is 16%,
+     which is inside that band -- so the 450 line is a ~4% looser demand than 500 on the same stack.
+  3. Therefore every S122 table reports BOTH calibers side by side, and the 500 gate is
+     always the step-model number; the all-live column is reported for the 450 check only.
+  4. sum-streams is NOT a gate caliber: it double-counts the ramp because each stream's
+     own window excludes its neighbours' prefills. It is printed only to show the middle value.

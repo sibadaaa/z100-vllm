@@ -1,0 +1,133 @@
+==============================================================================
+1. per-C tier table, S121 adopted anchors, BOTH agg calibers
+==============================================================================
+   C  step ms  tok/step  step-model  all-live  500 needs step
+   1    36.66     3.931       107.2     102.3          7.86 ms
+   2    57.77     3.916       135.6     135.9         15.66 ms
+   4   102.57     3.547       138.3     117.0         28.38 ms
+   8   142.24     3.512       197.5     152.2         56.19 ms
+
+  C=8: step-model 197.5 vs all-live 152.2 (-22.9%: the wave's ramp in/out)
+  rest(32) = 142.24 - 104.05 = 38.19 ms (S119 had 44.91)
+  S120's 200.8 is the step-model caliber, S121's 162.3 the all-live caliber;
+  see agg_caliber.py -- both reproduce exactly, so neither was a measurement error.
+==============================================================================
+2. k=4/C=8 (M=40) break-even vs k=3/C=8 (M=32)
+==============================================================================
+  measured A this window: A3=3.456, A4=4.433 (ratio 1.283); rest held at rest(32)=38.19 ms
+  scenario                            A4/A3  step budget  leg40 budget  BW40 needed
+  A4 = A3 (no acceptance gain)        1.000    142.24 ms     104.05 ms      58.4 GB/s
+  A4 = A3*1.10 (design's gate)        1.100    156.46 ms     118.27 ms      51.4 GB/s
+  A4 = 4.433 (measured, ids)          1.283    182.45 ms     144.26 ms      42.2 GB/s
+
+  with the measured A4=4.433:
+    break-even with k=3: step4 <= 182.45 ms -> leg40 <= 144.26 ms -> BW40 >= 42.2 GB/s
+    +5% net-benefit gate: step4 <= 173.76 ms -> leg40 <= 135.57 ms -> BW40 >= 44.9 GB/s
+==============================================================================
+3. the 500 gate restated as a WEIGHT-LEG BANDWIDTH requirement
+==============================================================================
+  step budget = 8*A/500; leg budget = step - rest; BW = 6.0817 GB / leg
+  scenario                            A   rest  step budget  leg budget  BW needed
+  k=3, measured A3                3.456  38.19     55.30 ms    17.11 ms   355.5 GB/s
+  k=3, A=3.512 (S121)             3.512  38.19     56.19 ms    18.00 ms   337.8 GB/s
+  k=3, A=3.512, rest=24.7         3.512  24.70     56.19 ms    31.49 ms   193.1 GB/s
+  k=3, A=3.512, rest=10.0         3.512  10.00     56.19 ms    46.19 ms   131.7 GB/s
+  k=4, measured A4                4.433  38.19     70.93 ms    32.74 ms   185.8 GB/s
+  k=4, measured A4, rest=24.7     4.433  24.70     70.93 ms    46.23 ms   131.6 GB/s
+  k=4, measured A4, rest=10.0     4.433  10.00     70.93 ms    60.93 ms    99.8 GB/s
+  k=4, A4 cap=5.0, rest=10.0      5.000  10.00     80.00 ms    70.00 ms    86.9 GB/s
+
+  at k=3 with the measured rest(32)=38.19 ms, the ENTIRE step budget (55.30 ms)
+  is 1.88x smaller than the measured M=32 weight leg alone (104.05 ms),
+  at k=3, keeping the measured leg, rest would have to be -48.8 ms -- i.e. negative,
+  which is impossible.  rest work alone therefore cannot deliver 500 at k=3.
+  even rest=10 ms leaves a 134 GB/s leg requirement (2.3x today's 58.4 GB/s):
+  the k=3 gate needs BOTH a ~2.3x leg and a 3.8x rest cut at the same time.
+  at k=4 the leg budget is 32.74 ms = 186 GB/s at today's rest, and even the absolute
+  cap A4=5.0 with rest cut to 10 ms still needs 87 GB/s.
+  for reference the design's own M=40 microbench gate was >=135 GB/s, which yields 426 t/s -- still under 500.
+==============================================================================
+4. what M=40 bandwidth the +5% gate needs, vs the family's own measured curve
+==============================================================================
+  single-pass, production caliber (probe/1.188, S117 §1.3):
+    M=8  rows=8 nt=512    181.0 GB/s  (probe 215.0)
+    M=16 MS16 RW2          98.9 GB/s  (probe 117.5, gate was >=150 -> judged negative)
+  decay per doubling of M = 0.547 (181.0 -> 98.9 over one doubling)
+
+  extrapolating that decay (the only measured trend in this family):
+      M  predicted GB/s  step (rest 38.19)   agg at A4
+     16            98.9           99.68 ms         356 t/s
+     24            69.5          125.75 ms         282 t/s
+     32            54.1          150.70 ms         235 t/s
+     40            44.5          174.86 ms         203 t/s
+
+  at M=40 that extrapolation predicts 44.5 GB/s -> step 174.86 ms -> 203 t/s at A4=4.433
+  vs k=3 measured this window: 194 t/s -> net +4.3%
+  the +5% gate needs 44.9 GB/s; the extrapolation is 1.01x short of it.
+  (even the design's own 135 GB/s target only gives 426 t/s = +119%)
+==============================================================================
+5. M=40 geometry feasibility (capacity / LDS balance / registers)
+==============================================================================
+  5a. LDS capacity: the staged A window is M rows x 2 KiB fp16 per slice
+       slice  M=40 window      cap  verdict
+        1024         80 KiB     56 KiB  DOES NOT FIT
+         512         40 KiB     56 KiB  fits
+         256         20 KiB     56 KiB  fits
+      -> slice=1024 (S117 main-select) is impossible at M=40; slice=512 fits and costs
+         +20-30% instructions (uint2 loads, S117 §5 risk table).
+
+  5b. LDS:DRAM balance: sustaining B GB/s of weights costs 2M/RW * B of LDS,
+      so the LDS ceiling on weight BW is 11090/(2M/RW):
+       RW   2M/RW  LDS ceiling  acc/lane  verdict at the 44.9 GB/s gate
+        1      80       139 GB/s        40  clear (3.1x)
+        2      40       277 GB/s        80  clear (6.2x)
+        4      20       554 GB/s       160  clear (12.4x)
+      -> LDS bandwidth is NOT the binding constraint at ~46 GB/s; it only binds near
+         DRAM peak (2M/RW <= 14.1 needs RW >= 6).  That is a correction to the
+         S117 'LDS wall' reading: the wall is about peak-BW ambition, not about this gate.
+
+  5c. registers: acc = RW*M fp32 accumulators per lane
+       RW  acc   S117 measured analogue   blk/CU outlook
+        1   40     M=16 RW=1 was acc 16   could hold 2-4
+        2   80 M=32 RW=2 acc 64 -> VGPR ~92              1-2
+        4  160 no analogue above acc 64         likely 1
+      -> acc=40 (RW=1) is the only point inside the band S117 actually measured (32-64);
+         RW>=2 puts 80+ accumulators/lane, past anything measured on this stack.
+
+  5d. summary of the pass:
+      capacity:  needs slice=512 (M=40 at slice=1024 is impossible)
+      LDS:       not binding at 46 GB/s
+      registers: only RW=1 (acc 40) is inside the measured band
+      unknown:   whether RW=1/slice=512 can reach 46 GB/s -- the M=16 analogue was
+                 99 GB/s at acc 16, and the decay above says 44 GB/s at M=40.
+==============================================================================
+6. WP0 decision (pre-registered: <+5% predicted net benefit -> do not instantiate)
+==============================================================================
+  measured M=40 route today (tiled, S119 per-call model): step 271.5 ms -> 131 t/s at A4=4.433  (-33% vs k=3)
+  predicted M=40 with a kernel matching the family's BW-vs-M trend: 44.5 GB/s -> 203 t/s  (+4.3% vs k=3)
+  the +5% gate needs 44.9 GB/s; the trend gives 44.5 GB/s (1.01x short).
+
+  VERDICT: DO NOT instantiate M=40.  Reasons, strongest first:
+   1. it cannot serve M3 at all.  The 500 gate at k=4 needs 45+ GB/s and even
+      A4=5.0 with rest=10 needs a leg that implies 87 GB/s.  The design's own M=40
+      gate (135 GB/s) lands at 426 t/s: still under 500.  So M=40 could only
+      ever be a C=8 throughput item, never an M3 enabler;
+   2. the predicted net benefit is +4.3%, under the pre-registered +5%: the family's
+      own measured decay (0.547x per doubling) extrapolates to 44 GB/s at M=40;
+   3. the only register-feasible geometry (RW=1, acc=40) needs slice=512 and has no
+      measured analogue above acc 64; every larger-RW variant is outside the measured band.
+
+  -> M4 therefore collapses to two cheap measurements, both done in this window:
+     (a) A(4) on the real prompt faces (WP1) as the acceptance falsifier;
+     (b) the k=4/C=8 step (WP3) as the direct throughput verdict.
+     No kernel work, no capture-set change, no .so change.
+==============================================================================
+7. post-measurement recheck (this window's own k=4 arm)
+==============================================================================
+  measured step(k=4, C=8, tiled M=40)  237.86 ms   (WP0 per-call model said 271.5)
+  implied leg                           199.67 ms ->  30.5 GB/s  (microbench 26.1, ratio 1.17x)
+  honest break-even at A4=4.433          42.2 GB/s; +5% gate 44.9 GB/s
+  -> real shortfall 1.47x (per-call model would have said 1.72x); net at C=8 -23.3%.
+  verdict unchanged.
+
+wrote /home/lyh/z100-vllm/runs/s122-m34/wp0_decision.json

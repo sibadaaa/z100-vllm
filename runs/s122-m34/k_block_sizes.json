@@ -1,0 +1,36 @@
+{
+ "tp": 4,
+ "kv_bytes_per_token": 520,
+ "rows": [
+  {
+   "k": 2,
+   "conv_bytes": 51200,
+   "temporal_bytes": 786432,
+   "state_bytes": 837632,
+   "mamba_page_kib": 818.0,
+   "block_size": 1616,
+   "attn_page_at_block": 840320,
+   "matches_production": true
+  },
+  {
+   "k": 3,
+   "conv_bytes": 61440,
+   "temporal_bytes": 786432,
+   "state_bytes": 847872,
+   "mamba_page_kib": 828.0,
+   "block_size": 1632,
+   "attn_page_at_block": 848640,
+   "matches_production": true
+  },
+  {
+   "k": 4,
+   "conv_bytes": 71680,
+   "temporal_bytes": 786432,
+   "state_bytes": 858112,
+   "mamba_page_kib": 838.0,
+   "block_size": 1664,
+   "attn_page_at_block": 865280,
+   "matches_production": false
+  }
+ ]
+}

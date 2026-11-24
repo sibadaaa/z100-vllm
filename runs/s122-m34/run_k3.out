@@ -1,0 +1,12 @@
+[arm 10:20:19] k3: k=3 retention=1632 capture=[1,2,4,8,16,32] cache=/mnt/game/vllm-cache-g2
+[arm 10:23:55] k3: health 200 after 216s
+### k3 (2026-11-24T10:23:55+00:00) k=3 retention=1632 capture=[1,2,4,8,16,32]
+(APIServer pid=451824) INFO 11-24 10:23:25 [kv_cache_utils.py:866] kv lcm block sizes 1632
+(Worker_TP3 pid=452707) INFO 11-24 10:22:37 [interface.py:1105] Setting attention block size to 1632 tokens to ensure that attention page size is >= mamba page size.
+runs/s122-m34/run_arm_k.sh: line 105: es: command not found
+[arm 10:28:39] k3: step sweep rc=0
+[arm 10:29:31] k3: acc C=8 ids rc=0
+[arm 10:30:25] k3: acc C=8 text rc=0
+[arm 10:30:46] k3: acc C=4 text rc=0
+runs/s122-m34/run_arm_k.sh: line 131: syntax error near unexpected token `)'
+runs/s122-m34/run_arm_k.sh: line 131: `same lifecycle, same face).'

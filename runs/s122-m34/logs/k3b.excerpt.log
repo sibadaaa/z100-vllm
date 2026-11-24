@@ -1,0 +1,8 @@
+### arm k3b — config lines (full log stays untracked: arm_k3b.log)
+spec: num_spec_tokens=3
+capture (as passed): cudagraph_capture_sizes': [1, 2, 4, 8, 16, 32]
+retention: prefix_cache_retention_interval': 1632
+block size: Setting attention block size to 1632
+lcm: kv lcm block sizes 1632
+engine acceptance (shutdown flush): Mean acceptance length: 3.80
+arm env overrides: [arm 11:15:40] k3b: k=3 retention=1632 capture=[1,2,4,8,16,32] extras=none cache=/mnt/game/vllm-cache-g2

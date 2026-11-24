@@ -1,0 +1,56 @@
+== A per arm and face (mean accepted length, incl. bonus token) ==
+  arm    k        ids    longctx   s119text   cap
+  k2     2      2.602      2.551      2.364     3
+  k2b    2      2.553      2.547      2.330     3
+  k3     3      3.444      3.023          -     4
+  k3b    3      3.469      3.076      2.685     4
+  k4     4      4.433      3.407      2.925     5
+  k4s20  4      3.851      3.395      2.915     5
+
+== static-k table, per C segment (A from the ids face) ==
+   C arm    k   M   route    step tok/step step-model  all-live   best?
+   1 k2     2   3    gemv   34.34    2.610       76.0      75.6        
+   1 k2b    2   3    gemv   34.28    2.610       76.1      75.6        
+   1 k3     3   4    gemv   36.75    3.946      107.4     106.0  <- best
+   1 k3b    3   4    gemv   36.85    3.946      107.1     105.5        
+   1 k4     4   5    gemv   45.28    4.446       98.2      96.7        
+   1 k4s20  4   5    gemv   45.51    4.446       97.7      96.9        
+   2 k2     2   6    gemv   50.31    2.758      109.7     105.4        
+   2 k2b    2   6    gemv   50.66    2.758      108.9     104.9        
+   2 k3     3   8    gemv   57.17    3.931      137.5     136.9  <- best
+   2 k3b    3   8    gemv   57.35    3.931      137.1     136.7        
+   2 k4     4  10   split   76.38    4.603      120.5     118.3        
+   2 k4s20  4  10   split   76.11    4.603      120.9     118.6        
+   4 k2     2  12   split  126.38    2.742       86.8      85.0        
+   4 k2b    2  12   split   84.02    2.786      132.6     123.4        
+   4 k3     3  16   split  102.26    3.533      138.2     122.5        
+   4 k3b    3  16   split  102.47    3.547      138.5     126.3  <- best
+   4 k4     4  20   tiled  133.74    4.111      122.9     108.8        
+   4 k4s20  4  20   split  128.96    4.029      125.0     117.2        
+   8 k2     2  24   tiled  136.46    2.802      164.3     142.9        
+   8 k2b    2  24   tiled  136.50    2.742      160.7     139.8        
+   8 k3     3  32   tiled  142.23    3.516      197.8     171.3        
+   8 k3b    3  32   tiled  142.24    3.555      200.0     159.6  <- best
+   8 k4     4  40   tiled  237.86    4.144      139.4     113.3        
+   8 k4s20  4  40   tiled  237.68    4.047      136.2     110.7        
+
+== WP3 static recommendation ==
+  best k per C: C=1:k=3, C=2:k=3, C=4:k=3, C=8:k=3
+  -> static recommendation: k=3 (unchanged from production)
+
+== WP4 dynamic-k trigger ==
+  every C segment prefers k=3: the trigger condition ('different optimal k across C') is NOT met.
+  -> dynamic k is NOT implemented; the design's own rule closes it as a negative result.
+
+== k=4 net verdict (why acceptance is not the binding constraint) ==
+  k=3 baseline: A=3.456 step=142.24 ms -> 194.4 t/s
+  k=4 variant      A    step   tok/s      net   needs A4
+  k4          4.433  237.86   149.1   -23.3%      5.78
+  k4s20       3.851  237.68   129.6   -33.3%      5.78
+  -> k=4 is killed by the STEP, not by acceptance: the accepted length already clears
+     the design's 1.10 gate, yet net throughput still falls ~30%; A4 would have to reach
+     ~5.8 to break even, and the k=4 cap is exactly 5.0.
+  (the SPLIT_MAX_M=20 arm shows raising the split window to cover M=20 is worth
+     133.7 -> 129.0 ms at C=4, still 26% behind k=3 there: not adopted.)
+
+wrote /home/lyh/z100-vllm/runs/s122-m34/k_decision.json
