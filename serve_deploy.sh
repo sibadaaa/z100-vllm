@@ -19,7 +19,8 @@
 #   + S117 WP1 M-split rows 几何（env VLLM_DCU_FP8_GEMV_ROWS_HI，M=5..8 用 rows=8）
 #   + S117b split 路由（env VLLM_DCU_FP8_GEMV_SPLIT，8<M<=16 拆成 ceil(M/8) 次快路）
 #   + S118 TP4 并发解锁（MAX_SEQS=8 + capture [1,2,4,8,16,32]）
-#   生产 .so：vllm/_rocm_C.abi3.so -> .s117/arms/build_wp1（md5 e527b339）
+#   生产 .so：vllm/_rocm_C.abi3.so -> .s124/arms/build_p1p2（md5 fdb391a8，
+#   2026-11-28 换装；回滚 = 符号链接改回 .s117/arms/build_wp1/e527b339 + restart）
 #   回滚点：  .s115/arms/build_c_acc（2f8fbbb5）· .s113/arms/build_s113（03d549bd）
 #             · .s97/build_phsr（adba0acb）
 #

@@ -108,7 +108,8 @@ S119（2026-11-23）把树里剩下 **31 个未登记的策略名**全部补进 
 
 | 用途 | 路径 | md5 |
 |---|---|---|
-| **生产（S117 WP1 = build_wp1，S118 采纳）** | `.s117/arms/build_wp1/_rocm_C.abi3.so` | `e527b339` |
+| **生产（S124 P1+P2 = build_p1p2，2026-11-28 采纳）** | `.s124/arms/build_p1p2/_rocm_C.abi3.so` | `fdb391a8` |
+| 回滚 0（S117 WP1 = build_wp1，S118–S130 生产） | `.s117/arms/build_wp1/_rocm_C.abi3.so` | `e527b339` |
 | 回滚 1（S115 A+B 生产臂） | `.s115/arms/build_b/_rocm_C.abi3.so` | `c6b33c90` |
 | 回滚 2（S115 WP-C acc-direct） | `.s115/arms/build_c_acc/_rocm_C.abi3.so` | `2f8fbbb5` |
 | 回滚 3（S113 契约修复） | `.s113/arms/build_s113/_rocm_C.abi3.so` | `03d549bd` |
@@ -227,6 +228,7 @@ bash start.sh restart
 | 2026-11-17 | S102 TP=2 最优 MTP k=3（capture [1,2,4,8]、retention 1632） | `runs/k-sweep-20261117/RESULT.md`、`runs/tp2-optimal/ADOPT.md` |
 | 2026-11-21 | S115 GEMV 热循环指令削减上线（`.so` → build_b + `CPB_SHIFT=1`） | `runs/s115-launch/`、`docs/design/z100/s115-gemv-hotloop-diet/s115-launch.md` |
 | 2026-11-23 | S118 三合一采纳：merge `s117b-split-verify`（pytest 242）+ `.so` → build_wp1 + `SPLIT=1`/`ROWS_HI=1` + TP4 `MAX_SEQS=8`/capture 六值 + drop-in 改造（`ms2` 去 MAX_SEQS、`s116-cacc`→`tp4-prod`） | `docs/result/z100-s118-result.md`、`runs/s118-adopt/` |
+| 2026-11-28 | **S124 内核换装 + 代码清账**：S123–S130 十个提交入树；`vllm/_rocm_C.abi3.so` → `.s124/arms/build_p1p2`（**`fdb391a8`**，P1 bf16 exact-M GEMV + P2 fp8 nkb==1 防护；P1 换累加序 = 有损面，单元 ≤0.33 ulp、FP8 10/10 逐位）。TP4 拓扑自 S118 起已现役（drop-in `tp4-prod.conf`），本次未动 | `runs/s124-adopt/RESULT.md`（验收：health 200、FP 不变 `2fa249b502f3d287`、G2 mean-TTFT 21.642 s 过、2k 锚重锚 **36.11/56.17/102.90**（C=2 −1.13 ms = P1 收益方向）、质量 C=1 **35/35**（旧 34/35）C=4 34/35（失败移到 S121 已知偶发例 long-04）、C=1 哨兵 7/8（seed 3904 后段刀尖翻转，文本头部一致）；**哨兵基线改锚 `runs/s124-adopt/arms/sentinel_p1p2.json`**；回滚 = 符号链接回 `e527b339` + restart） |
 | 2026-11-27 | **S130 采纳：多行 prefill 按行接 int8-KV HIP inner（L2.5）**——`VLLM_GFX906_ATTN_PREFILL_ROW_HIP=1`（新 env，python 门，无内核/`.so` 变更） | `runs/s130-row-hip-inner/RESULT.md`、`docs/result/z100-s130-row-hip-inner-result.md`（C=4×8k admission 34.98→23.78 s −32.0%、mean-TTFT 31.41→21.61 s；C=1 哨兵 8/8 逐位；2k 锚 37.37/56.97/102.63；指纹 `295c27503a2a4252`→`2fa249b502f3d287`，逐键只多这一项）；有损面见 §五之二 |
 | 2026-11-27 | **S128 判负：MBT 旋钮不进生产**（`serve_deploy.sh`/`launch_mtp2.sh` 的 MBT 保持 8192）；仅指纹工具补键 | `runs/s128-mbt/RESULT.md`、`docs/result/z100-s128-result.md`（C=4/8k per-stream 27.8→32.5/33.2 但 mean-TTFT 31.4→34.0 s，G2/G5 不过；真墙=多行合步 per-token +15…25%）；指纹 `9e625a523d24f0a2`→`295c27503a2a4252`，逐键只多 `MBT` 与 `VLLM_DCU_BF16_GEMV_EXACTM`，**策略未变** |
 | 2026-11-26 | **S127 verify cfg 路由**：`VLLM_DCU_FP8_VERIFY_CFG=1`（新 env，python 门，无内核/`.so` 变更） | `.s127/README.md`、`docs/perf/data/s127/`（C=8 142.20→127.53 ms、C=4 +0.16、C≤2 哨兵逐位；指纹 `271550e94ee188e5`→`9e625a523d24f0a2`）；逐位一致免签收 |
