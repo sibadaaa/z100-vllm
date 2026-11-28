@@ -61,6 +61,11 @@ bash stop_tp2_optimal.sh
 | 调度 | Mamba partial-tail stop = 1（S100b B2 否决） | 保住 n-16 checkpoint，多轮 4.5x |
 | GEMV rows 几何 | **S117 WP1**：`VLLM_DCU_FP8_GEMV_ROWS_HI=1`（M=5..8 用 rows=8/nt=512） | 逐位一致 49/49；kernel M=8 −14.2%、M=5 −17.3%。需 `build_wp1` `.so`，只开 env 是空操作 |
 | GEMV split 路由 | **S117b WP-A**：`VLLM_DCU_FP8_GEMV_SPLIT=1`，`SPLIT_MAX_M=16` | `8 < M ≤ 16` 拆成 ⌈M/8⌉ 次现役 M≤8 快路调用，逐位 63/63（免签收）。同形状 A/B：C=2 step −11.1%、C=4 −14.0%；M=32（C=8）不适用 |
+| AR size 门（S121） | `VLLM_DCU_CUSTOM_AR_MAX_KIB=512`（原 128） | verify 的 320 KiB payload 过门后进 custom push + RMSNorm 融合尾声：C=8 −5.99 ms、C=4 −8.59 ms。有损面 = push/RCCL 归约序（C≤2 逐位不变）。回滚：改回 128 + restart |
+| attention 分段（S121） | `VLLM_GFX906_ATTN_DECODE_SEGMENTS=32`（原 0=启发式） | decode/verify split-KV 段数 16→32，attn3d 5.02→4.21 ms/步。有损面 = 分段归约序（C≤2 逐位不变）。回滚：删行或改 0 + restart |
+| 小 GEMM 路由（S121） | `VLLM_DCU_SMALLM_GEMM=rocblas`（原 off） | M≤32 走 rocBLAS 取代 triton_matmul：trace 实测 triton_matmul 15.22→0 ms/步，C=4 −9.38 ms、C=8 −0.76；代价 lm_head M=16 +3.99 ms/步已计入。有损面 = 小 GEMM 累加序。回滚：删行 + restart |
+| verify cfg 路由（S127） | `VLLM_DCU_FP8_VERIFY_CFG=1`（新增，默认 0） | verify 面 `(16,32] × N≥6144` 的 tiled W8A16 由 auto 的 cfg2（BK64，220 VGPR = 每 CU 驻 1 CTA）改 cfg1（BK32，124 VGPR = 驻 2）：TP4 gate_up 8704:5120 823→617 us/launch（1.335×），服务级 C=8 step **142.20→127.53 ms（−14.67，−10.3%）**、C=4 +0.16（噪声内）、C=1/C=2 逐位不变。**逐位一致、免签收**（`torch.equal` 全 True）。回滚：默认值改 0 + restart（无 `.so` 变更） |
+| prefill 多行 attention（S130） | `VLLM_GFX906_ATTN_PREFILL_ROW_HIP=1`（新增，默认 1） | 多行 prefill 步把 int8-KV HIP inner 按行调用、整步归约一次（不再落 Triton 3D）：生产 C=4×8k admission **34.98 → 23.78 s（−32.0%）**、mean-TTFT **31.41 → 21.61 s**，预注册门 29.90 s，余量 8.29 s；单步价 1554–1630 vs 3396–3608 ns/千对（2.2–2.4×）。有损面 = 多行步的归约序（C≥2 本来就不是逐位可复现）；**C=1 贪心 8/8 逐位不变**。回滚：改 0 + restart（纯 python，无 `.so` 变更） |
 | 并发上限（S118） | **TP 条件化**：TP4 默认 **8**、其余 **2**；capture 同步 TP4 `[1,2,4,8,16,32]` | TP4 实测 C=8 无冻结/无损坏、C≤2 逐位一致；KV 1.95M→**1.82M** token（6.95×@262k，−6.6%）。回滚 `MAX_SEQS=2 bash serve_deploy.sh` |
 
 `MAX_SEQS` 由 `serve_deploy.sh` 按 TP 条件化持有：**TP4→8、其余→2**
@@ -68,7 +73,22 @@ bash stop_tp2_optimal.sh
 `ms2.conf` 已不再设置 `MAX_SEQS`——drop-in 的 `Environment=` 先于脚本默认值生效，
 留着它会用 2 压掉 TP4 的 8。
 
-策略指纹：**`FP 47d946a83c9d2cad`**（`journalctl -u z100-vllm-mtp2 | grep "policy: FP"`）。
+**改投机 k 时必须同时改三处**（S122 实测，`docs/result/z100-s122-result.md` §6）：
+`SPEC_SET`（`num_speculative_tokens`）、`COMPILATION_CONFIG`（capture 集，会被
+vLLM 按 `k+1` **向上舍入**，必须保证 `C·(k+1)` 仍是图尺寸）、
+`PREFIX_RETENTION_INTERVAL`（必须整除随 k 变的 scheduler block：
+k=2/3/4 → **1616/1632/1664**，可用 `runs/s122-m34/k_block_sizes.py` 从模型配置复算）。
+只改 `SPEC_SET` 的后果是静默掉档：k=2 且 capture 仍用 `[1,2,4,8,16,24,32]` 时，
+C=4 的 verify 被舍到 18 行、越过 `SPLIT_MAX_M=16` 掉进 tiled 腿，
+C=4 step **84.0 → 126.4 ms（−33% 吞吐）**。生产 k=3 的 `[1,2,4,8,16,32]`
+舍入后正好 `{4,8,16,32}`，不受影响。
+
+策略指纹：**`FP 2fa249b502f3d287`**（S130 后；S128 为 `295c27503a2a4252`；S127 为 `9e625a523d24f0a2`，S121 为 `271550e94ee188e5`。S128 的变化**不是策略变更**：`tools/dcu/dcu_policy_fingerprint.py` 补了 `MBT` 派生键（`launch_mtp2.sh` L28 的 `--max-num-batched-tokens`）并登记了一直漏登记的 `VLLM_DCU_BF16_GEMV_EXACTM`（S124 起已在生产生效），逐键比对 `FP_FULL` 只多这两项、共享键的 effective/raw 全同、无键移除；`--selftest` 47/48→48/48。`journalctl -u z100-vllm-mtp2 | grep "policy: FP"`）。
+S121（2026-11-24）之前是 `47d946a83c9d2cad`，变更来自三项 env 采纳（见 §五之二），
+`.so` 未换。**口径提醒**：裸 shell 跑 `PRINT_ONLY=1 bash serve_deploy.sh` 默认 `TP=2`，
+渲染出的是 TP2 指纹（如 `7ce80460bdf371f3`），**不是生产值**；生产由 systemd
+drop-in 注入 `TP=4 / DEVICES=0,1,2,3`，比对时必须带上这套 env
+（`verify_after_apply.sh` 已按此实现并与 journal 记录交叉核对）。
 S119（2026-11-23）把树里剩下 **31 个未登记的策略名**全部补进 `KNOBS`，
 `--selftest` 从 43/44 变成 **44/44**（覆盖率检查自 S99 起一直 FAIL），
 `PRINT_ONLY=1 bash serve_deploy.sh` 的 `FP_FULL` 里**没有任何 `@raw`**。
@@ -132,6 +152,43 @@ bash start.sh restart
 6. **不要用 `logprobs` 探测本栈**：会偶发 invalid token id 打死 APIServer（2026-11-15 两次）。
 7. **`/stop_profile` 后不要立刻发请求**：本栈出现过 `running=1 / 0 tok/s` 假死。
 
+## 五之二、有损面台账（S121 采纳集合）
+
+> 登记于 2026-11-24（S121）。每一项都是 `serve_deploy.sh` 里一行可覆盖默认值，
+> 回滚 = 改回注释里的原值 + restart，不改代码、不换 `.so`。
+> 触发增量签收的条件见本台账末节。
+
+### 登记项
+
+| 旋钮 | 原值 → 新值 | 有损面 | 范围 | 材料 | 回滚 |
+|---|---|---|---|---|---|
+| `VLLM_DCU_CUSTOM_AR_MAX_KIB` | 128 → **512** | push/RCCL 归约序（verify 320 KiB 跨过 128 KiB 门后进 custom push） | C≥4（C≤2 哨兵逐位不变） | runs/s121-window/divergence_cases.md（C=4 全文并排） | 改回原值 + restart（≤10 min） |
+| `VLLM_GFX906_ATTN_DECODE_SEGMENTS` | 0（关，走启发式） → **32** | attention 3D 分段数（split-KV 归约分块） | 全部并发（C≤2 哨兵逐位不变） | runs/s121-window/step_c8_kib512.json vs step_c8_kib128.json | 改回原值 + restart（≤10 min） |
+| `VLLM_GFX906_ATTN_PREFILL_ROW_HIP` | 新增（无） → **1** | 多行 prefill 步的 attention 归约序（由一次 Triton 3D 归约改为逐行 HIP inner + 一次整步归约） | C≥2（C=1 哨兵 8/8 逐位不变） | runs/s130-row-hip-inner/RESULT.md §7（质量套件两臂 34/35、失败集合相同）+ 2k decode 锚 | 改 0 + restart（≤10 min） |
+| `VLLM_DCU_SMALLM_GEMM` | off（triton_matmul） → **rocblas** | M≤32 小 GEMM 累加序（in_proj_a/b N=12、mtp.fc、lm_head M=16 一并改路由） | C≥4；C≤2 哨兵逐位不变；lm_head M=16 单次 2.73 → 4.64 ms（trace 全跨度 +3.99 ms/步，代价已计入净收益） | runs/s121-quality/REPORT.md（套件判级 B）+ 本窗哨兵 | 改回原值 + restart（≤10 min） |
+
+
+### 逐项证据
+
+- **MAX_KIB + SEGMENTS**：C=8 `148.99 → 143.00 ms`（-6.00）、C=4 `120.77 → 112.18 ms`（-8.60）；A-B-A（E1→E5→E1b）复现 ±0.05 ms。
+- **MAX_KIB 分叉材料**（C=4 全文，gen=512/prompt_tok=2048/同 seeds）：512 自身复跑 **8/8**、128 自身 **6/8**、跨臂 **4/8**；强 case 4 个（seed 7700/7701，两 rep 均分叉且自身臂稳定），两侧均为重复循环的不同分支，无事实翻转、无工具结构损坏。
+- **内核级分解**（双 trace，C=4，全跨度 ms/步）：`triton_matmul` **15.219 → 0.000**（−15.219：48 次 in_proj + lm_head）、`nccl` 10.108 → 0.624、`push_AR` 0.117 → 5.826、`norm_math_native` **4.052 → 0.036**（被 AR 融合尾声吸收）、`rocblas_lmhead` 0 → 3.986（SMALLM 的代价）。归因合计 −18.72 ms vs 服务 −18.20 ms（±3%）。
+- **SMALLM_GEMM**：C=4 `112.23 → 102.80 ms`（-9.44，E5 臂 vs E1b 复跑）、C=8 `142.98 → 142.24 ms`（-0.75）；采纳候选 E1E5 的复跑为 C=4 102.57 / C=8 142.24（对 E5 差 -0.23 / +0.007 ms，臂间漂移）。
+- **基线对照**（生产 env，同批次）：任务命中 C=1 33/35 · C=4 33/35 · C=8 34/35；一致率 C=1vsC=4 74.3%、C=1vsC=8 74.3%（同样不到 A 门 80%）。
+- **内容型风险已闭环**：`tool-03` 的 prompt 改为给定数额（640/25/13）后，两臂三档全部原样保留，此前「C=4 稳定给 200」的现象消失——该条不列入本台账。
+- **套件判级**（采纳配置，C=1/C=4/C=8）：C=1 工具 20/20、写作 9/10、长文 5/5、C=4 工具 20/20、写作 9/10、长文 5/5、C=8 工具 20/20、写作 8/10、长文 5/5（终局 `result_cand_v2.json`；
+三档剩下的失败均为 `write-04` 思考预算吃满，两臂同现）。
+- **greedy 一致率**（C=1 参照 vs 被测，终局同批次）：C=4 **71.4%**（首分叉中位 41.5 字符）、C=8 **74.3%**（40.0）。两者都未达 DESIGN §1.4 的 A 门（80%/64），机械判级 = **B**；基线（生产 env）同样只有 74.3% / 74.3%，故「一致率不足」属栈的既有属性。
+
+
+### 增量签收触发条件
+
+1. 上述任一旋钮的取值变化；
+2. 任何改变归约序的内核/路由改动（split、tile、GEMV 几何、attention 分段）；
+3. `.so` 换装（采纳时 `build_wp1` / `e527b339`）。
+
+触发后只跑 `runs/s121-quality/run_suite.py` 的相关面，不重复全集。
+
 ## 六、排障
 
 - 冷启慢：首次换指纹会重建编译缓存（225 s 属正常；S118 加 capture 16/32 后实测
@@ -170,5 +227,9 @@ bash start.sh restart
 | 2026-11-17 | S102 TP=2 最优 MTP k=3（capture [1,2,4,8]、retention 1632） | `runs/k-sweep-20261117/RESULT.md`、`runs/tp2-optimal/ADOPT.md` |
 | 2026-11-21 | S115 GEMV 热循环指令削减上线（`.so` → build_b + `CPB_SHIFT=1`） | `runs/s115-launch/`、`docs/design/z100/s115-gemv-hotloop-diet/s115-launch.md` |
 | 2026-11-23 | S118 三合一采纳：merge `s117b-split-verify`（pytest 242）+ `.so` → build_wp1 + `SPLIT=1`/`ROWS_HI=1` + TP4 `MAX_SEQS=8`/capture 六值 + drop-in 改造（`ms2` 去 MAX_SEQS、`s116-cacc`→`tp4-prod`） | `docs/result/z100-s118-result.md`、`runs/s118-adopt/` |
+| 2026-11-27 | **S130 采纳：多行 prefill 按行接 int8-KV HIP inner（L2.5）**——`VLLM_GFX906_ATTN_PREFILL_ROW_HIP=1`（新 env，python 门，无内核/`.so` 变更） | `runs/s130-row-hip-inner/RESULT.md`、`docs/result/z100-s130-row-hip-inner-result.md`（C=4×8k admission 34.98→23.78 s −32.0%、mean-TTFT 31.41→21.61 s；C=1 哨兵 8/8 逐位；2k 锚 37.37/56.97/102.63；指纹 `295c27503a2a4252`→`2fa249b502f3d287`，逐键只多这一项）；有损面见 §五之二 |
+| 2026-11-27 | **S128 判负：MBT 旋钮不进生产**（`serve_deploy.sh`/`launch_mtp2.sh` 的 MBT 保持 8192）；仅指纹工具补键 | `runs/s128-mbt/RESULT.md`、`docs/result/z100-s128-result.md`（C=4/8k per-stream 27.8→32.5/33.2 但 mean-TTFT 31.4→34.0 s，G2/G5 不过；真墙=多行合步 per-token +15…25%）；指纹 `9e625a523d24f0a2`→`295c27503a2a4252`，逐键只多 `MBT` 与 `VLLM_DCU_BF16_GEMV_EXACTM`，**策略未变** |
+| 2026-11-26 | **S127 verify cfg 路由**：`VLLM_DCU_FP8_VERIFY_CFG=1`（新 env，python 门，无内核/`.so` 变更） | `.s127/README.md`、`docs/perf/data/s127/`（C=8 142.20→127.53 ms、C=4 +0.16、C≤2 哨兵逐位；指纹 `271550e94ee188e5`→`9e625a523d24f0a2`）；逐位一致免签收 |
+| 2026-11-24 | **S121 三项 env 采纳**：`CUSTOM_AR_MAX_KIB 128→512`、新增 `ATTN_DECODE_SEGMENTS=32`、新增 `SMALLM_GEMM=rocblas` | `runs/s121-window/RESULT.md`（C=4 120.77→102.57、C=8 148.99→142.24；C≤2 哨兵逐位不变；指纹 `47d946a83c9d2cad`→`271550e94ee188e5`）；有损面见 §五之二 |
 | 2026-11-23 | S119 M0 校准：31 个 `@raw` 转正（指纹 `47d946a83c9d2cad`，selftest 44/44）；T1 腿/rest 表、T2 接受长度矩阵（含文本 prompt 面）、T3 缓存根"无结论" | `docs/result/z100-s119-result.md`、`runs/s119-m0/CALIBRATION.md` |
 | 2026-11-23 | S120 P1/rest 归因与测点：**未改生产默认值**；profiler 配方修复（瞬态臂+私端口+新根）；WP1 `MAX_KIB=512` 实测 C=8 −4.70 ms 待签收；WP2 lm_head M=16/32 判负；WP3 段数 32 实测 −1.27 ms 候选 | `runs/s120-p1-rest/RESULT.md`、`profiler_recipe.md`、`WP1_AR.md`、`WP2_LMHEAD.md` |
