@@ -118,10 +118,14 @@ class Stream:
 
     def __init__(self, base: str, n_prompt: int, gen: int, seed: int,
                  barrier: threading.Barrier | None = None,
-                 prompt_text: str | None = None):
+                 prompt_text: str | None = None,
+                 temperature: float = 0.0,
+                 top_p: float | None = None):
         self.base = base
         self.seed = seed
         self.prompt_text = prompt_text
+        self.temperature = temperature
+        self.top_p = top_p
         self.stamps: list[float] = []
         self.t_first: float | None = None
         self.t_end: float | None = None
@@ -138,16 +142,21 @@ class Stream:
     def _run(self, n_prompt: int, gen: int) -> None:
         prompt = (self.prompt_text if self.prompt_text is not None
                   else prompt_ids(n_prompt, self.seed))
-        body = json.dumps({
+        req_body = {
             "model": MODEL,
             "prompt": prompt,
             "max_tokens": gen,
-            "temperature": 0.0,
+            "temperature": self.temperature,
             "seed": self.seed,
             "stream": True,
             "stream_options": {"include_usage": True},
             "ignore_eos": True,
-        }).encode()
+        }
+        # S131: only added when requested, so the default (T=0) request body
+        # stays byte-identical to the pre-S131 probe.
+        if self.top_p is not None:
+            req_body["top_p"] = self.top_p
+        body = json.dumps(req_body).encode()
         req = urllib.request.Request(
             self.base + "/v1/completions", data=body,
             headers={"Authorization": f"Bearer {key()}",
@@ -214,11 +223,14 @@ class Stream:
 
 def run_wave(base: str, conc: int, n_prompt: int, gen: int, seed0: int,
              profile: dict | None = None,
-             prompt_texts: list[str] | None = None) -> dict:
+             prompt_texts: list[str] | None = None,
+             temperature: float = 0.0,
+             top_p: float | None = None) -> dict:
     barrier = threading.Barrier(conc + 1)
     streams = [Stream(base, n_prompt, gen, seed0 + i, barrier,
                       prompt_text=(prompt_texts[(seed0 + i) % len(prompt_texts)]
-                                   if prompt_texts else None))
+                                   if prompt_texts else None),
+                      temperature=temperature, top_p=top_p)
                for i in range(conc)]
     barrier.wait(timeout=60)  # release all requests at once
     t0 = time.perf_counter()
@@ -360,6 +372,11 @@ def main() -> None:
     ap.add_argument("--gen", type=int, default=512)
     ap.add_argument("--reps", type=int, default=1)
     ap.add_argument("--seed0", type=int, default=7300)
+    ap.add_argument("--temperature", type=float, default=0.0,
+                    help="S131: sampling temperature; default 0 keeps the "
+                         "historical greedy anchor comparable")
+    ap.add_argument("--top-p", type=float, default=None,
+                    help="S131: top_p, omitted from the request body when unset")
     ap.add_argument("--prompt-file", default=None,
                     help="S119 WP0: one prompt per line; when set, every "
                          "stream sends that raw text instead of random "
@@ -390,6 +407,7 @@ def main() -> None:
         "base": a.base, "prompt_tok": a.prompt_tok, "gen": a.gen,
         "prompt_file": a.prompt_file,
         "prompt_mode": "text" if prompt_texts else "ids",
+        "temperature": a.temperature, "top_p": a.top_p,
         "n_prompts": len(prompt_texts) if prompt_texts else None,
         "prompt_sha256": (hashlib.sha256(
             "\n".join(prompt_texts).encode()).hexdigest()
@@ -404,7 +422,8 @@ def main() -> None:
             if a.profile_tag and r == rep0 and c == a.conc[-1]:
                 prof = {"tag": a.profile_tag, "steps": a.prof_steps}
             wave = run_wave(a.base, c, a.prompt_tok, a.gen, seed0,
-                            profile=prof, prompt_texts=prompt_texts)
+                            profile=prof, prompt_texts=prompt_texts,
+                            temperature=a.temperature, top_p=a.top_p)
             ag = agg_metrics(wave)
             res["waves"].append(wave)
             res["agg"].append(ag)
