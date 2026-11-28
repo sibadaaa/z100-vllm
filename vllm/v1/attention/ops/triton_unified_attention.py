@@ -236,6 +236,17 @@ def _prefill_hip_inner_env() -> bool:
     return os.getenv("VLLM_GFX906_ATTN_PREFILL_HIP_INNER", "0").lower() in {
         "1", "true", "yes", "on"}
 
+
+# S130 L2.5: route a MULTI-sequence prefill step through the same int8-KV HIP
+# inner loop, one slice per row, then reduce once over the step. The kernel
+# stays single-sequence (no `.so` rebuild): it reads q_len/seq_len/block_table
+# from element 0, so handing it row-local slices is address-equivalent to
+# calling it on the row alone -- bitwise, per `runs/s130-row-hip-inner/`.
+# Independent switch from the single-row gate above so the two can be A/B'd.
+def _prefill_row_hip_env() -> bool:
+    return os.getenv("VLLM_GFX906_ATTN_PREFILL_ROW_HIP", "0").lower() in {
+        "1", "true", "yes", "on"}
+
 # S68 WP-A1: merge_qtok CTA form -- one CTA covers 16 query TOKENS of one q
 # head (grid.y = nq), each lane keeps its full Q row in registers for the
 # segment. The flag is read by the C++ dispatch itself (live getenv, so
@@ -430,15 +441,22 @@ def _kvint8_inner_available() -> bool:
 def _kvint8_inner_gate(
     q, k, v, num_kv_heads, head_size, block_size, block_table, seqused_k,
     cu_seqlens_q, segm_output, num_seqs, causal, capturing_ok,
+    row_split: bool = False,
 ) -> bool:
     """Shape/layout gate for the int8-KV HIP inner loop.
 
     Mirrors the kernel's TORCH_CHECKs; anything else stays on the Triton path
     (which now dequantizes per-token-head tiles itself).
+
+    row_split lifts the `num_seqs == 1` requirement for the S130 call site that
+    invokes the same kernel once per row with row-local views. Everything the
+    kernel reads from element 0 of a tensor must then be sliced per row by the
+    caller; the layout conditions below are unchanged because the step tensors
+    keep the same strides as a lone call.
     """
     return (
         causal
-        and num_seqs == 1
+        and (num_seqs == 1 or row_split)
         and head_size == 256
         and block_size >= 16
         and block_size % 16 == 0
@@ -466,6 +484,114 @@ def _kvint8_inner_gate(
         and segm_output.stride(2) == head_size
         and capturing_ok
         and _kvint8_inner_available()
+    )
+
+
+def _kvint8_prefill_multi_row(
+    q, k, v, k_scale_cache, v_scale_cache, block_table, seqused_k,
+    cu_seqlens_q, segm_output, segm_max, segm_expsum, out, softmax_scale,
+    num_segments, out_stride_0, out_stride_1, block_table_stride, head_size,
+    num_query_heads, block_q, out_scale_inv, use_fp8, cu_seqlens_q_cpu=None,
+):
+    """Run the int8-KV HIP inner loop once per row of a multi-row prefill step.
+
+    Each row gets `q[r0:r1]`, `block_table[r:r+1]`, `seqused_k[r:r+1]` and
+    `cu_seqlens_q[r:r+2]` -- views whose data_ptr is the row's own first
+    element, which is exactly what the single-row call receives when the step
+    has one row. The segment slices start at the row's first token because the
+    kernel addresses `segm_*` by the row-local token index (`token_abs` starts
+    at 0; it never reads `cu_query_lens[0]`).
+
+    Args:
+        q: [num_tokens, num_query_heads, head_size] fp16 step queries.
+        k: int8 KV page view, [num_blocks, nkv, block_size, 2*(hs+pad)].
+        v: int8 KV page view, same layout as `k`.
+        k_scale_cache: fp32 [num_blocks, block_size, nkv] K scales.
+        v_scale_cache: fp32 [num_blocks, block_size, nkv] V scales.
+        block_table: [num_seqs, max_blocks] int32, row r is sequence r.
+        seqused_k: [num_seqs] int32 per-row (computed + scheduled) length.
+        cu_seqlens_q: [num_seqs + 1] int32 token offsets; row r is [r0, r1).
+        segm_output: step-sized segment output workspace, slices per row.
+        segm_max: step-sized segment max workspace, slices per row.
+        segm_expsum: step-sized segment expsum workspace, slices per row.
+        out: [num_tokens, num_query_heads, head_size] step output.
+        softmax_scale: 1/sqrt(head_size) (or the layer's scale).
+        num_segments: split-KV segments (GFX906_PREFILL_SEGMENTS).
+        out_stride_0: row stride of `out`.
+        out_stride_1: head stride of `out`.
+        block_table_stride: row stride of `block_table`.
+        head_size: per-head dimension (256 on the tuned shape).
+        num_query_heads: query heads per rank.
+        block_q: query tokens per block, for the reduce grid.
+        out_scale_inv: reciprocal scale for fused fp8 output.
+        use_fp8: whether `out` is fp8 and needs the scale applied.
+        cu_seqlens_q_cpu: optional host copy of `cu_seqlens_q`. Row offsets are
+            needed as Python integers for the views; reading them off the GPU
+            copy would sync the stream once per row per layer.
+
+    Returns:
+        None. `out` holds all rows on return.
+
+    Notes:
+        `reduce_segments` derives its read mask as
+        `act_num_segments = cdiv(seq_len, cdiv(seq_len, segments*TILE_SIZE)*TILE_SIZE)`.
+        The HIP kernel tiles at kTile = 16, so reducing at TILE_SIZE 32 (the
+        Triton 3D producer's tile) drops the tail segments for
+        17 <= seq_len <= 288, where the two tilings disagree. TILE_SIZE=16 makes
+        them agree for every seq_len (checked exhaustively up to 200k) and
+        selects the same segment set on every longer shape, so nothing that was
+        valid before changes.
+
+    """
+    if cu_seqlens_q_cpu is not None:
+        starts = cu_seqlens_q_cpu.tolist()[:len(seqused_k) + 1]
+    else:
+        starts = cu_seqlens_q[:len(seqused_k) + 1].tolist()
+    for r in range(len(seqused_k)):
+        r0, r1 = int(starts[r]), int(starts[r + 1])
+        if r1 <= r0:
+            continue
+        torch.ops._rocm_C.gfx906_attnd_decode_inner_kvint8(
+            segm_output[r0:r1],
+            segm_max[r0:r1],
+            segm_expsum[r0:r1],
+            q[r0:r1],
+            k,
+            v,
+            k_scale_cache,
+            v_scale_cache,
+            block_table[r:r + 1],
+            seqused_k[r:r + 1],
+            cu_seqlens_q[r:r + 2],
+            softmax_scale,
+            num_segments,
+            True,
+            # tps_hint 0 keeps the trip count on the device: the kernel derives
+            # it from THIS row's seq_len, which is what a lone call does.
+            0,
+            segm_output.shape[2],
+        )
+    reduce_segments[(q.shape[0], num_query_heads)](
+        output_ptr=out,
+        segm_output_ptr=segm_output,
+        segm_max_ptr=segm_max,
+        segm_expsum_ptr=segm_expsum,
+        seq_lens_ptr=seqused_k,
+        num_seqs=len(seqused_k),
+        num_query_heads=num_query_heads,
+        out_scale_inv=out_scale_inv,
+        output_stride_0=out_stride_0,
+        output_stride_1=out_stride_1,
+        block_table_stride=block_table_stride,
+        TILE_SIZE=16,
+        HEAD_SIZE=head_size,
+        HEAD_SIZE_PADDED=triton.next_power_of_2(head_size),
+        query_start_len_ptr=cu_seqlens_q,
+        BLOCK_Q=block_q,
+        NUM_SEGMENTS_PER_SEQ=num_segments,
+        SEG_STRIDE=segm_output.shape[2],
+        SEG_ARANGE=triton.next_power_of_2(segm_output.shape[2]),
+        USE_FP8=use_fp8,
     )
 
 
@@ -1913,6 +2039,10 @@ def unified_attention(
     use_td: bool = False,
     # Gemma4 mm_prefix + sliding-window clamping is not implemented here.
     mm_prefix_clamp_sliding_window: bool = False,
+    # Host copy of cu_seqlens_q. Only the S130 row-wise prefill split needs it
+    # (it slices per-row views, which are host-side index arithmetic); every
+    # other path ignores it, and None falls back to a device->host read.
+    cu_seqlens_q_cpu: torch.Tensor | None = None,
 ):
     if not causal:
         logger.info_once(
@@ -2209,6 +2339,41 @@ def unified_attention(
         # the int8 (v_dot4) inner loop, which reads K/V straight out of the
         # quantized page. The Triton 3D kernel below is the fallback (it
         # dequantizes tile-wise itself).
+        # S130 L2.5: the kernel is single-sequence by construction (it reads
+        # q_len from cu_query_lens[1]-cu_query_lens[0] and seq_len from
+        # seq_lens[0], and indexes block_tables from element 0), but every
+        # tensor it reads for one row is a contiguous slice of the step's own
+        # tensor: q[token range], block_table[r:r+1], seqused_k[r:r+1],
+        # cu_seqlens_q[r:r+2]. Calling it once per row and reducing once over
+        # the step therefore reproduces the single-row economics exactly
+        # (spike: bitwise equal to per-row single calls, 0.3-2.2% overhead on
+        # 4-8 row steps) instead of paying the Triton 3D price on every
+        # multi-row prefill step. Off by default; see S130 WP2/WP3.
+        multi_row_hip = (
+            use_per_token_head_scales
+            and num_seqs > 1
+            and _prefill_row_hip_env()
+            and _kvint8_inner_gate(
+                q, k, v, num_kv_heads, head_size, block_size, block_table,
+                seqused_k, cu_seqlens_q, segm_output, num_seqs, causal,
+                not torch.cuda.is_current_stream_capturing(), row_split=True,
+            )
+        )
+        if multi_row_hip:
+            logger.info_once(
+                "gfx906 int8-KV prefill row-wise inner loop enabled (S130 "
+                "L2.5): head=%d, block_size=%d, segments=%d",
+                head_size, block_size, num_segments)
+            _kvint8_prefill_multi_row(
+                q, k, v, k_scale_cache, v_scale_cache, block_table, seqused_k,
+                cu_seqlens_q, segm_output, segm_max, segm_expsum, out,
+                softmax_scale, num_segments, out.stride(0), out.stride(1),
+                block_table.stride(0), head_size, num_query_heads, BLOCK_Q,
+                1 / output_scale if output_scale is not None else 1.0,
+                output_scale is not None,
+                cu_seqlens_q_cpu=cu_seqlens_q_cpu,
+            )
+            return
         if use_per_token_head_scales and _kvint8_inner_gate(
             q, k, v, num_kv_heads, head_size, block_size, block_table,
             seqused_k, cu_seqlens_q, segm_output, num_seqs, causal,
