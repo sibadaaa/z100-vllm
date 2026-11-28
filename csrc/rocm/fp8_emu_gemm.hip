@@ -70,6 +70,13 @@
 // .s103/build.sh symbol gate greps this string; bump the number on every
 // decode GEMV ABI change so an unrelinked TU can never ship in the wrong .so.
 __attribute__((used)) const char kVllmGemvShapeAbi[] = "VLLM_GEMV_SHAPE_ABI=4";
+#ifdef VLLM_GEMV_W_ALU
+// S124 P2: which W-widen arm this .so carries, so a test (and the build gate)
+// can assert the matching numeric contract instead of guessing from behaviour.
+__attribute__((used)) const char kVllmGemvWArm[] = "VLLM_GEMV_W_ARM=alu";
+#else
+__attribute__((used)) const char kVllmGemvWArm[] = "VLLM_GEMV_W_ARM=lut";
+#endif
 
 namespace {
 
@@ -78,10 +85,47 @@ using vllm::gfx906_emu::fp8_lut_stage;
 using vllm::gfx906_emu::fp8_lut_u16;
 using vllm::gfx906_emu::fp8x4_to_f16x2x2;
 using vllm::gfx906_emu::fp8x4_to_f16x2x2_alu;
+
+// S124 P2: W-side widen primitive.  `fp8x4_to_f16x2x2_w` is the table path by
+// default (bit-identical to the shipped arm); a build with
+// `-DVLLM_GEMV_W_ALU` swaps it for the table-free e4m3fn bit map
+// (`fp8x4_to_f16x2x2_alu`, S108 P2) so one .so can A/B the de-LUT lever per
+// kernel without touching arithmetic or geometry.  e4m3fn ONLY: the ALU map is
+// the exact e4m3fn bit pattern and has no e5m2 (exponent-5) form, so the host
+// gate in `run()`/`run_block()` must refuse the ALU arm for e5m2 weights.
+// A-side widening keeps the table: `a` and `w` share one dtype, so a per-site
+// swap would otherwise change both operands of every dot2 at once.
+__device__ __forceinline__ void fp8x4_to_f16x2x2_w(
+    const __half* __restrict__ lut, uint32_t four, uint32_t& lo,
+    uint32_t& hi) {
+#ifdef VLLM_GEMV_W_ALU
+  (void)lut;
+  fp8x4_to_f16x2x2_alu(four, lo, hi);
+#else
+  fp8x4_to_f16x2x2(lut, four, lo, hi);
+#endif
+}
 using vllm::gfx906_emu::gemv_scale_block_idx;
 
 constexpr int kMsMax = 8;    // GEMV covers M <= 8 (decode)
 constexpr int kNtMax = 512;  // max GEMV threads per block (power of two)
+
+// S124 P2: the W-side table-free widening (`fp8x4_to_f16x2x2_w` under
+// `-DVLLM_GEMV_W_ALU`) is the exact e4m3fn bit map, so it is only defined for
+// e4m3fn weights.  e5m2 has a 5-bit exponent and needs its own map
+// (arena §"后续可选项"), so a build that swaps the primitive must reject e5m2
+// at the entry point instead of converting it with the wrong bit layout.
+// Keeping this a TORCH_CHECK (not a silent fallback) is deliberate: the whole
+// point of the S124 gate is that a wrong widen can never ship unnoticed.
+void check_w_alu_dtype(const torch::Tensor& w) {
+#ifdef VLLM_GEMV_W_ALU
+  TORCH_CHECK(w.scalar_type() == at::kFloat8_e4m3fn,
+              "fp8_emu: this build widens W through the e4m3fn ALU map and "
+              "cannot convert e5m2 weights (got ", w.scalar_type(), ")");
+#else
+  (void)w;
+#endif
+}
 
 // ---------------------------------------------------------------------------
 // decode path: M <= 8
@@ -320,7 +364,7 @@ __device__ __forceinline__ void fp8_gemm_store(int tid,
     const int r = idx >> kFLogKw4;
     const int jd = idx & (kFKw4 - 1);
     uint32_t lo, hi;
-    fp8x4_to_f16x2x2(lut, src[C::A4 + u], lo, hi);
+    fp8x4_to_f16x2x2_w(lut, src[C::A4 + u], lo, hi);
     Bs[r * kFKp + 2 * jd] = lo;
     Bs[r * kFKp + 2 * jd + 1] = hi;
   }
@@ -506,23 +550,22 @@ __global__ void fp8_emu_gemv_block_kernel(
 #pragma unroll
   for (int m = 0; m < MS; ++m) acc[m] = 0.0f;
 
-  for (int kb = t; kb < nkb; kb += nt) {
-    const float wsv = wsr[kb];
-    float s[MS];
-#pragma unroll
-    for (int m = 0; m < MS; ++m) {
-      s[m] = (m < M) ? (HAS_A_S ? a_s[m * nkb + kb] * wsv : wsv) : 0.0f;
-    }
+  if (nkb == 1) {
+    // S124 P2: one scale for the whole row (FastLLM's per-channel layout,
+    // i.e. block_k == K).  The generic loop below hands each thread one `kb`,
+    // so with nkb == 1 only thread 0 streams K and the other nt-1 threads idle
+    // for the whole call -- probe `tools/dcu/gemv-attrib/fp8_perchannel_nkb1.cpp`
+    // measures 10.5 GB (GB/s) against 341.8 for the spread-K loop, 29-34x.
+    // Production does not reach this today (the per-channel adapter stops at
+    // block-scaling), so this is insurance, structurally the same patch the
+    // vendored FastLLM twin carries (third_party/gfx906-kernels .../fp8_emu_gemm.hip).
     float loc[MS];
 #pragma unroll
     for (int m = 0; m < MS; ++m) loc[m] = 0.0f;
-
-    const int i0 = kb * dpb;
-    const int i1 = min(i0 + dpb, K4);
-    for (int i = i0; i < i1; ++i) {
+    for (int i = t; i < K4; i += nt) {
       const uint32_t wa = wp[i];
       uint32_t w0, w1;
-      fp8x4_to_f16x2x2(sl, wa, w0, w1);
+      fp8x4_to_f16x2x2_w(sl, wa, w0, w1);
 #pragma unroll
       for (int m = 0; m < MS; ++m) {
         if (m < M) {
@@ -539,8 +582,48 @@ __global__ void fp8_emu_gemv_block_kernel(
         }
       }
     }
+    const float wsv = wsr[0];
 #pragma unroll
-    for (int m = 0; m < MS; ++m) acc[m] += loc[m] * s[m];
+    for (int m = 0; m < MS; ++m) {
+      if (m < M) acc[m] = loc[m] * (HAS_A_S ? a_s[m] * wsv : wsv);
+    }
+  } else {
+    for (int kb = t; kb < nkb; kb += nt) {
+      const float wsv = wsr[kb];
+      float s[MS];
+#pragma unroll
+      for (int m = 0; m < MS; ++m) {
+        s[m] = (m < M) ? (HAS_A_S ? a_s[m * nkb + kb] * wsv : wsv) : 0.0f;
+      }
+      float loc[MS];
+#pragma unroll
+      for (int m = 0; m < MS; ++m) loc[m] = 0.0f;
+
+      const int i0 = kb * dpb;
+      const int i1 = min(i0 + dpb, K4);
+      for (int i = i0; i < i1; ++i) {
+        const uint32_t wa = wp[i];
+        uint32_t w0, w1;
+        fp8x4_to_f16x2x2_w(sl, wa, w0, w1);
+#pragma unroll
+        for (int m = 0; m < MS; ++m) {
+          if (m < M) {
+            uint32_t x0, x1;
+            if (PRECONV) {
+              const uint32_t* __restrict__ arow = a_h2 + (int64_t)m * (K4 * 2);
+              x0 = arow[2 * i];
+              x1 = arow[2 * i + 1];
+            } else {
+              fp8x4_to_f16x2x2(sl, ap[(int64_t)m * K4 + i], x0, x1);
+            }
+            loc[m] = dot2(w0, x0, loc[m]);
+            loc[m] = dot2(w1, x1, loc[m]);
+          }
+        }
+      }
+#pragma unroll
+      for (int m = 0; m < MS; ++m) acc[m] += loc[m] * s[m];
+    }
   }
 
 #pragma unroll
@@ -797,10 +880,10 @@ static bool gemv_pk_enabled() {
   (p_)[7] = (vv_).w
 #else
 #define VLLM_GEMV_LUT_WIDEN(sl_, vv_, p_)                              \
-  fp8x4_to_f16x2x2((sl_), (vv_).x, (p_)[0], (p_)[1]);                  \
-  fp8x4_to_f16x2x2((sl_), (vv_).y, (p_)[2], (p_)[3]);                  \
-  fp8x4_to_f16x2x2((sl_), (vv_).z, (p_)[4], (p_)[5]);                  \
-  fp8x4_to_f16x2x2((sl_), (vv_).w, (p_)[6], (p_)[7])
+  fp8x4_to_f16x2x2_w((sl_), (vv_).x, (p_)[0], (p_)[1]);                \
+  fp8x4_to_f16x2x2_w((sl_), (vv_).y, (p_)[2], (p_)[3]);                \
+  fp8x4_to_f16x2x2_w((sl_), (vv_).z, (p_)[4], (p_)[5]);                \
+  fp8x4_to_f16x2x2_w((sl_), (vv_).w, (p_)[6], (p_)[7])
 #endif
 
 // WP-A3 M3FAST (PK): the 8 pair MACs of one (chunk, m) chain in fp16 via
@@ -980,8 +1063,8 @@ __global__ void fp8_emu_gemv_stream_block_kernel(
   // pf[B] with slice REFILL's chunks.  Both __syncthreads() sit at slice
   // granularity, outside every warp-divergent branch, so the out-of-range
   // rows of the last block only skip compute.
-// S103 verification probe (see VLLM_GEMV_KILL_ASTAGE above): compile-time so
-// the staging loop disappears from the probe arm entirely.
+// S103 verification probe: compile-time so the staging loop disappears from
+// the probe arm entirely.
 #ifdef VLLM_GEMV_KILL_ASTAGE
   constexpr bool kKillAstage = true;
 #else
@@ -1398,9 +1481,10 @@ void launch_gemv_stream_m1(int N, int K, int64_t w_stride, int rows, int nt,
                       (size_t)nkb * sizeof(float);
   dim3 grid((N + rows - 1) / rows);
   dim3 block(nt);
- hipLaunchKernelGGL(( fp8_emu_gemv_stream_m1_kernel<PF, RW, CPL, T, kCpbShift>), dim3(grid), dim3(block), smem, stream,
-      A, W, w_s, lut, bias, C, N, K, w_stride, rows, nkb, block_n, cpb, K,
-      nullptr);
+ hipLaunchKernelGGL(( fp8_emu_gemv_stream_m1_kernel<PF, RW, CPL, T, kCpbShift>)
+      , dim3(grid), dim3(block), smem, stream, 
+          A, W, w_s, lut, bias, C, N, K, w_stride, rows, nkb, block_n, cpb, K,
+          nullptr);
 }
 
 // M == 1 dispatch of the m1 kernel; rows/nt come from `stream_block_select`
@@ -1481,6 +1565,7 @@ void dispatch_gemv_stream_m1(int N, int K, int64_t w_stride, int rows, int nt,
   if (cpl > 1) {
     // CPL arm: no split-K (S37's segment offsets align to the shipped slice
     // only).  PF follows the shipped rule (PF=4 for rw <= 2).
+// S115 WP-A: one generic marcro body, `SHIFTv` picked by the caller.
 #define S103_M1_LAUNCH(PFv, RWv, CPLv, SHIFTv)                               \
   launch_gemv_stream_m1<PFv, RWv, CPLv, T, SHIFTv>(                          \
       N, K, w_stride, rows, nt, nkb, block_n, cpb, A, W, w_s, lut, bias, C,   \
@@ -1532,26 +1617,26 @@ void dispatch_gemv_stream_m1(int N, int K, int64_t w_stride, int rows, int nt,
         dim3 block(nt);                                                      \
         switch (rw) {                                                        \
           case 1:                                                            \
-           hipLaunchKernelGGL(( fp8_emu_gemv_stream_m1_kernel<PFv, 1, 1, T>)                        \
+           hipLaunchKernelGGL(( fp8_emu_gemv_stream_m1_kernel<PFv, 1, 1, T>)                         \
                 , dim3(grid), dim3(block), smem, stream,                              \
                     A, W, w_s, lut, nullptr, C, N, K, w_stride, rows, nkb,   \
                     block_n, cpb, seg_len, ws);                              \
             break;                                                           \
           case 2:                                                            \
-           hipLaunchKernelGGL(( fp8_emu_gemv_stream_m1_kernel<PFv, 2, 1, T>)                        \
+           hipLaunchKernelGGL(( fp8_emu_gemv_stream_m1_kernel<PFv, 2, 1, T>)                         \
                 , dim3(grid), dim3(block), smem, stream,                              \
                     A, W, w_s, lut, nullptr, C, N, K, w_stride, rows, nkb,   \
                     block_n, cpb, seg_len, ws);                              \
             break;                                                           \
           case 4:                                                            \
             /* PF=4 is only ever dispatched at rw <= 2 (see the gate below) */\
-           hipLaunchKernelGGL(( fp8_emu_gemv_stream_m1_kernel<2, 4, 1, T>)                          \
+           hipLaunchKernelGGL(( fp8_emu_gemv_stream_m1_kernel<2, 4, 1, T>)                           \
                 , dim3(grid), dim3(block), smem, stream,                              \
                     A, W, w_s, lut, nullptr, C, N, K, w_stride, rows, nkb,   \
                     block_n, cpb, seg_len, ws);                              \
             break;                                                           \
           default:  /* rw == 8; PF=4 never dispatched at rw > 2 */            \
-           hipLaunchKernelGGL(( fp8_emu_gemv_stream_m1_kernel<2, 8, 1, T>)                          \
+           hipLaunchKernelGGL(( fp8_emu_gemv_stream_m1_kernel<2, 8, 1, T>)                           \
                 , dim3(grid), dim3(block), smem, stream,                              \
                     A, W, w_s, lut, nullptr, C, N, K, w_stride, rows, nkb,   \
                     block_n, cpb, seg_len, ws);                              \
@@ -2071,8 +2156,10 @@ void launch_gemv_wholea_m1(int N, int K, int64_t w_stride, int rows, int nt,
   const size_t smem = (size_t)K * sizeof(__half) + (size_t)nkb * sizeof(float);
   dim3 grid((N + rows - 1) / rows);
   dim3 block(nt);
- hipLaunchKernelGGL(( fp8_emu_gemv_wholea_m1_kernel<RW, CPL, T, kCpbShift>), dim3(grid), dim3(block), smem, stream, 
-      A, W, w_s, lut, bias, C, N, K, w_stride, rows, nkb, block_n, cpb, smul);
+ hipLaunchKernelGGL(( fp8_emu_gemv_wholea_m1_kernel<RW, CPL, T, kCpbShift>)
+      , dim3(grid), dim3(block), smem, stream, 
+          A, W, w_s, lut, bias, C, N, K, w_stride, rows, nkb, block_n, cpb,
+          smul);
 }
 
 // M == 1 dispatch of the whole-A kernel; rows/nt come from
@@ -2352,8 +2439,10 @@ void launch_gemv_wholea_ms(int M, int N, int K, int64_t w_stride, int rows,
                       (size_t)nkb * sizeof(float);
   dim3 grid((N + rows - 1) / rows);
   dim3 block(nt);
-  hipLaunchKernelGGL(( fp8_emu_gemv_wholea_ms_kernel<RW, MS, 1, T>), dim3(grid), dim3(block), smem, stream,
-      A, W, w_s, lut, bias, C, M, N, K, w_stride, rows, nkb, block_n, cpb);
+ hipLaunchKernelGGL(( fp8_emu_gemv_wholea_ms_kernel<RW, MS, 1, T>)
+      , dim3(grid), dim3(block), smem, stream, A, W, w_s, lut, bias, C, M,
+                                       N, K, w_stride, rows, nkb,
+                                       block_n, cpb);
 }
 
 // M >= 2 dispatch of the whole-A M-flat kernel.  MS is the next instantiated
@@ -2816,10 +2905,10 @@ void launch_gemv_wholea_ms8(int M, int N, int K, int64_t w_stride, int rows,
   const size_t smem = (size_t)MS * K + (size_t)MS * nkb * sizeof(float);
   dim3 grid((N + rows - 1) / rows);
   dim3 block(nt);
-  hipLaunchKernelGGL((fp8_emu_gemv_wholea_ms8_kernel<RW, MS, 1, T>),
-                     dim3(grid), dim3(block), smem, stream, A, W, a_s, w_s,
-                     lut, bias, C, M, N, K, w_stride, rows, nkb, block_n,
-                     cpb);
+ hipLaunchKernelGGL(( fp8_emu_gemv_wholea_ms8_kernel<RW, MS, 1, T>)
+      , dim3(grid), dim3(block), smem, stream, A, W, a_s, w_s, lut, bias, C,
+                                       M, N, K, w_stride, rows, nkb,
+                                       block_n, cpb);
 }
 
 // M >= 2 dispatch of the fp8 whole-A arm; MS is the next instantiated slot
@@ -2884,8 +2973,8 @@ void launch_gemv_wholea_ms8lf(int M, int N, int K, int64_t w_stride, int rows,
   const size_t smem = (size_t)MS * K + (size_t)MS * nkb * sizeof(float);
   dim3 grid((N + rows - 1) / rows);
   dim3 block(nt);
-  fp8_emu_gemv_wholea_ms8lf_kernel<RW, MS, 1, T>
-      <<<grid, block, smem, stream>>>(A, W, a_s, w_s, lut, bias, C,
+ hipLaunchKernelGGL(( fp8_emu_gemv_wholea_ms8lf_kernel<RW, MS, 1, T>)
+      , dim3(grid), dim3(block), smem, stream, A, W, a_s, w_s, lut, bias, C,
                                        M, N, K, w_stride, rows, nkb,
                                        block_n, cpb);
 }
@@ -2965,10 +3054,8 @@ void launch_gemv_stream(int M, int N, int K, int64_t w_stride, int rows, int nt,
     }
   }
   launch_gemv_stream_pf<2, MS, RW, T, PK, EXACT, CPL, CH, kCpbShift>(
-      M, N, K, w_stride, rows, nt,
-                                                 nkb, block_n, cpb, a16, A, W,
-                                                 a_s, w_s, lut, bias, C,
-                                                 stream);
+      M, N, K, w_stride, rows, nt, nkb, block_n, cpb, a16, A, W, a_s, w_s, lut,
+      bias, C, stream);
 }
 
 // S23 / O4: highest M that may still take the streaming decode kernel.
@@ -3415,10 +3502,10 @@ __global__ void fp8_emu_gemv_stream2_block_kernel(
         uint4 vv = make_uint4(0u, 0u, 0u, 0u);
         if (i < k4v) vv = wp[i];
         uint32_t p[8];
-        fp8x4_to_f16x2x2(sl, vv.x, p[0], p[1]);
-        fp8x4_to_f16x2x2(sl, vv.y, p[2], p[3]);
-        fp8x4_to_f16x2x2(sl, vv.z, p[4], p[5]);
-        fp8x4_to_f16x2x2(sl, vv.w, p[6], p[7]);
+        fp8x4_to_f16x2x2_w(sl, vv.x, p[0], p[1]);
+        fp8x4_to_f16x2x2_w(sl, vv.y, p[2], p[3]);
+        fp8x4_to_f16x2x2_w(sl, vv.z, p[4], p[5]);
+        fp8x4_to_f16x2x2_w(sl, vv.w, p[6], p[7]);
 #pragma unroll
         for (int m = 0; m < MS; ++m) {
           if (m < M) {
@@ -3730,7 +3817,7 @@ __device__ __forceinline__ void fp8_gemm_store_wide(
     const int r = idx >> C::LogKw4;
     const int jd = idx & (C::Kw4 - 1);
     uint32_t lo, hi;
-    fp8x4_to_f16x2x2(lut, src[C::A4 + u], lo, hi);
+    fp8x4_to_f16x2x2_w(lut, src[C::A4 + u], lo, hi);
     Bs[r * C::Kp + 2 * jd] = lo;
     Bs[r * C::Kp + 2 * jd + 1] = hi;
   }
@@ -3962,7 +4049,7 @@ __device__ __forceinline__ void w8a16_store(
     const int r = idx >> C::LogKw4;
     const int jd = idx & (C::Kw4 - 1);
     uint32_t lo, hi;
-    fp8x4_to_f16x2x2(lut, src[C::A16 + u], lo, hi);
+    fp8x4_to_f16x2x2_w(lut, src[C::A16 + u], lo, hi);
     Bs[r * C::Kp + 2 * jd] = lo;
     Bs[r * C::Kp + 2 * jd + 1] = hi;
   }
@@ -4224,6 +4311,7 @@ void check_common(const torch::Tensor& a, const torch::Tensor& w,
               "fp8_emu: tensors must be contiguous");
   TORCH_CHECK(w.size(1) == a.size(1), "fp8_emu: K mismatch: a K=", a.size(1),
               " w K=", w.size(1));
+  check_w_alu_dtype(w);
   TORCH_CHECK(a_s.numel() == a.size(0) || a_s.numel() == 1,
               "fp8_emu: a_s must have M or 1 elements, got ", a_s.numel());
   TORCH_CHECK(w_s.numel() == w.size(0) || w_s.numel() == 1,
@@ -4358,6 +4446,7 @@ void check_block_common(const torch::Tensor& a, const torch::Tensor& w,
               "fp8_emu_block: w must be K-contiguous (stride(1) == 1)");
   TORCH_CHECK(w.size(1) == a.size(1), "fp8_emu_block: K mismatch: a K=",
               a.size(1), " w K=", w.size(1));
+  check_w_alu_dtype(w);
 
   const int64_t K = a.size(1);
   TORCH_CHECK(block_k > 0 && block_k % 4 == 0,
@@ -5103,7 +5192,7 @@ __global__ void __launch_bounds__((BM / TM) * (BN / TN))
                                                 k0)[jd]
              : 0u;
       uint32_t wlo, whi;
-      fp8x4_to_f16x2x2(sl, vv, wlo, whi);
+      fp8x4_to_f16x2x2_w(sl, vv, wlo, whi);
       if (idx < BN * kQkw4) {
         Bs[slot][r * kQkp + 2 * jd] = wlo;
         Bs[slot][r * kQkp + 2 * jd + 1] = whi;
@@ -5378,6 +5467,19 @@ __global__ void fp16_gemv_stream_m1_kernel(
   }
 }
 
+template <int PF, typename T>
+void launch_fp16_gemv_stream_m1(int N, int K, int64_t w_stride, int rows,
+                                int nt, const uint8_t* A, const uint8_t* W,
+                                const T* bias, T* C, hipStream_t stream) {
+  // One A slice (fp16); no LUT, no scales.  Geometry is fixed by the
+  // wrapper's TORCH_CHECKs: rows = 4, nt = 256 -> one warp per row, RW = 1.
+  const size_t smem = (size_t)kStreamSlice * sizeof(__half);
+  dim3 grid((N + rows - 1) / rows);
+  dim3 block(nt);
+ hipLaunchKernelGGL(( fp16_gemv_stream_m1_kernel<PF, 1, T>)
+      , dim3(grid), dim3(block), smem, stream, A, W, bias, C, N, K, w_stride, rows);
+}
+
 // S103 WP-D: the lm_head GEMV for 2 <= M <= kMsMax.  M = 1 already reads the
 // 1.27 GB fp16 head once (fp16_gemv_stream_m1, ~793 GB/s); at M >= 2 the old
 // routing paid for the same weights about three times per step (a couple of
@@ -5554,21 +5656,8 @@ void launch_fp16_gemv_stream_mn(int M, int N, int K, int64_t w_stride,
   const size_t smem = (size_t)MS * kStreamSlice * sizeof(__half);
   dim3 grid((N + rows - 1) / rows);
   dim3 block(nt);
-  hipLaunchKernelGGL(( fp16_gemv_stream_mn_kernel<PF, 1, MS, T>), dim3(grid), dim3(block), smem, stream,
+  hipLaunchKernelGGL(( fp16_gemv_stream_mn_kernel<PF, 1, MS, T>), dim3(grid), dim3(block), smem, stream, 
       A, W, bias, C, M, N, K, w_stride, rows);
-}
-
-template <int PF, typename T>
-void launch_fp16_gemv_stream_m1(int N, int K, int64_t w_stride, int rows,
-                                int nt, const uint8_t* A, const uint8_t* W,
-                                const T* bias, T* C, hipStream_t stream) {
-  // One A slice (fp16); no LUT, no scales.  Geometry is fixed by the
-  // wrapper's TORCH_CHECKs: rows = 4, nt = 256 -> one warp per row, RW = 1.
-  const size_t smem = (size_t)kStreamSlice * sizeof(__half);
-  dim3 grid((N + rows - 1) / rows);
-  dim3 block(nt);
- hipLaunchKernelGGL(( fp16_gemv_stream_m1_kernel<PF, 1, T>)
-      , dim3(grid), dim3(block), smem, stream, A, W, bias, C, N, K, w_stride, rows);
 }
 
 torch::Tensor fp16_gemv_stream_m1(torch::Tensor x, torch::Tensor w,
@@ -6253,6 +6342,7 @@ torch::Tensor fp8_emu_gemm_block_w8a16_smul_meta(
 void fp8_dequant_to_fp16_out(torch::Tensor out, torch::Tensor wq,
                              torch::Tensor ws, torch::Tensor lut,
                              int64_t block_n, int64_t block_k) {
+  check_w_alu_dtype(wq);  // the W widen switch must not see e5m2
   const c10::cuda::CUDAGuard guard(out.device());
   vllm::gfx906_emu::dequant_fp8_block_to_fp16(out, wq, ws, lut, block_n,
                                              block_k);

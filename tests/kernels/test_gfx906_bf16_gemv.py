@@ -73,7 +73,7 @@ def _ulp_rel(out, ref_fp32, tol_ulps=1.5):
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
-@pytest.mark.parametrize("m", [1, 2, 4, 8])
+@pytest.mark.parametrize("m", [1, 2, 3, 4, 5, 6, 7, 8])
 def test_gemv_matches_fp32_reference(gemv, dtype, m):
     """Both routes must reproduce fp32 FMA accumulation of the widened inputs."""
     torch.manual_seed(0)
@@ -88,6 +88,75 @@ def test_gemv_matches_fp32_reference(gemv, dtype, m):
         out = gemv(x, w, None, route=route)
         ulps, _, _ = _ulp_rel(out, ref)
         assert ulps < 8, f"dtype={dtype} m={m} route={route} err={ulps:.2f} ulp"
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("m", [1, 2, 5, 8])
+def test_exactm_uint4_path_matches_reference(gemv, dtype, m, monkeypatch):
+    """The S124 exact-M uint4 instances must match the fp32 reference.
+
+    ``VLLM_DCU_BF16_GEMV_EXACTM=1`` is the shipped default; the gate below
+    (K = 5120, 16 B aligned operands) is the production shape class, so the
+    kernel is expected to take the uint4 path (the fallback dword path is
+    pinned bitwise in ``test_unaligned_pointer_falls_back_to_dword_path``).
+    """
+    monkeypatch.setenv("VLLM_DCU_BF16_GEMV_EXACTM", "1")
+    torch.manual_seed(0)
+    k, n = 5120, 384
+    x = (torch.randn(m, k, device="cuda") * 0.5).to(dtype)
+    w = (torch.randn(n, k, device="cuda") * 0.02).to(dtype)
+    ref = torch.nn.functional.linear(x.to(torch.float32), w.to(torch.float32))
+    out = gemv(x, w, None, route=0)
+    ulps, _, _ = _ulp_rel(out, ref)
+    assert ulps < 8, f"dtype={dtype} m={m} err={ulps:.2f} ulp"
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_k_not_multiple_of_8_falls_back_to_dword_path(gemv, dtype, monkeypatch):
+    """K % 8 != 0 must take the pre-S124 dword path bit for bit.
+
+    The uint4 instances read 8 elements per step, so a K that is not a
+    multiple of 8 would either overrun the row or need a tail loop; the gate
+    sends every such shape to the old MS-slot kernel.  The assertion is
+    therefore equality with the same call under ``EXACTM=0``, not a
+    tolerance: both must run the identical kernel.
+    """
+    torch.manual_seed(0)
+    m, k, n = 4, 518, 128  # 518 = 2 * 259: even (K2 exists) but K % 8 == 6
+    x = (torch.randn(m, k, device="cuda") * 0.5).to(dtype)
+    w = (torch.randn(n, k, device="cuda") * 0.02).to(dtype)
+    monkeypatch.setenv("VLLM_DCU_BF16_GEMV_EXACTM", "1")
+    gated = gemv(x, w, None, route=0)
+    monkeypatch.setenv("VLLM_DCU_BF16_GEMV_EXACTM", "0")
+    old = gemv(x, w, None, route=0)
+    assert torch.equal(gated, old), "K % 8 != 0 did not fall back to the dword path"
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_unaligned_pointer_falls_back_to_dword_path(gemv, dtype, monkeypatch):
+    """A slice whose base is not 16 B aligned must take the dword path.
+
+    ``uint4`` loads require a 16 B address; the torch caching allocator only
+    guarantees 512 B for the *allocation*, so a caller can hand the kernel a
+    view offset by e.g. 4 half-words (8 B).  Without the pointer half of the
+    gate this would be an misaligned 16 B load, so the assertion is bitwise
+    equality with the ``EXACTM=0`` result on the same (misaligned) operands.
+    """
+    torch.manual_seed(0)
+    m, k, n, off = 2, 512, 128, 4  # 4 half-words = 8 B: aligned to 8, not to 16
+    # Cast *before* slicing: `.to(dtype)` allocates a fresh (512 B aligned)
+    # tensor, so a post-cast view would no longer be the misaligned case.
+    x_flat = (torch.randn(m * k + 2 * off, device="cuda") * 0.5).to(dtype)
+    w_flat = (torch.randn(n * k + 2 * off, device="cuda") * 0.02).to(dtype)
+    x = x_flat[off : off + m * k].view(m, k)
+    w = w_flat[off : off + n * k].view(n, k)
+    assert x.is_contiguous() and w.is_contiguous()
+    assert x.data_ptr() % 16 != 0 or w.data_ptr() % 16 != 0
+    monkeypatch.setenv("VLLM_DCU_BF16_GEMV_EXACTM", "1")
+    gated = gemv(x, w, None, route=0)
+    monkeypatch.setenv("VLLM_DCU_BF16_GEMV_EXACTM", "0")
+    old = gemv(x, w, None, route=0)
+    assert torch.equal(gated, old), "misaligned operands did not fall back"
 
 
 def test_bf16_fp32_route_is_exact_for_tiny_weights(gemv):

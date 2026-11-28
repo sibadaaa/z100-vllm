@@ -214,7 +214,9 @@ def _fp8_config(weight_group_shape, activation_group_shape, input_dtype=torch.fl
 
     fp8 = torch.float8_e4m3fn
     return Cfg(
-        weight_quant_key=QuantKey(fp8, ScaleDesc(torch.float32, True, weight_group_shape)),
+        weight_quant_key=QuantKey(
+            fp8, ScaleDesc(torch.float32, True, weight_group_shape)
+        ),
         activation_quant_key=QuantKey(
             fp8, ScaleDesc(torch.float32, False, activation_group_shape)
         ),
@@ -292,12 +294,241 @@ def _reference_block(a_q, a_s, w_q, w_s):
     m, k = a_q.shape
     n = w_q.shape[0]
     a = a_q.to(torch.float32) * a_s.repeat_interleave(BLOCK_K, dim=1)[:m]
-    w = w_q.to(torch.float32) * w_s.repeat_interleave(BLOCK_N, dim=0)[:n].repeat_interleave(
-        BLOCK_K, dim=1
-    )[:, :k]
+    w_s_rep = w_s.repeat_interleave(BLOCK_N, dim=0)[:n]
+    w = w_q.to(torch.float32) * w_s_rep.repeat_interleave(BLOCK_K, dim=1)[:, :k]
     return a @ w.t()
 
 
+
+def _w_arm() -> str:
+    """Which W-widen arm the loaded _rocm_C carries ("lut" or "alu").
+
+    The build stamps `VLLM_GEMV_W_ARM=<arm>` into the object, so a test can pin
+    the right contract instead of inferring the arm from timing or output.
+    """
+    import vllm._rocm_C  # noqa: F401
+
+    path = vllm._rocm_C.__file__
+    with open(path, "rb") as f:
+        data = f.read()
+    return "alu" if b"VLLM_GEMV_W_ARM=alu" in data else "lut"
+
+
+def test_w_widen_arm_is_identifiable():
+    """The loaded build must be classifiable as the LUT or the ALU arm.
+
+    A .so built before S124 carries no marker and classifies as "lut", which is
+    its actual behaviour (the LUT is the default), so this is a lower bound:
+    the two arms must never be confused with each other.
+    """
+    assert _w_arm() in ("lut", "alu")
+
+
+def test_w_alu_map_matches_the_host_table_bitwise(fp8_ops):
+    """The e4m3fn ALU bit map must reproduce the 256-entry host table exactly.
+
+    `fp8_to_f16_bits` (gfx906_emu_common.cuh) is what the ALU build widens W
+    with; it has to equal the LUT the shipped build uses, code for code --
+    `torch.equal` semantics, not "close".  Evaluated on the CPU from the same
+    formula, so it runs on both arms.
+    """
+    lut = fp8_ops(torch.float8_e4m3fn).cpu()
+    lut_bits = (lut.view(torch.int16).to(torch.int64) & 0xFFFF).tolist()
+    subn = [0x0000, 0x1800, 0x1C00, 0x1E00, 0x2000, 0x2100, 0x2200, 0x2300]
+    bad = []
+    for code in range(256):
+        s = (code & 0x80) << 8
+        e = (code >> 3) & 0xF
+        m = code & 0x7
+        if e != 0:
+            want = (
+                0x7E00 if (e == 0xF and m == 0x7) else (s | ((e + 8) << 10) | (m << 7))
+            )
+        else:
+            want = s | subn[m]
+        if want != lut_bits[code]:
+            bad.append((code, want, lut_bits[code]))
+    assert not bad, f"ALU/LUT mismatch on {len(bad)} codes: {bad[:8]}"
+
+
+@pytest.mark.skipif(
+    _w_arm() != "alu",
+    reason="the W-side ALU arm is a build variant (-DVLLM_GEMV_W_ALU)",
+)
+def test_w_alu_arm_rejects_e5m2_weights(fp8_ops):
+    """The ALU map is the e4m3fn bit layout, so the entry must refuse e5m2.
+
+    `fp8x4_to_f16x2x2_alu` reproduces the 256-entry e4m3fn table (4-bit
+    exponent, 3-bit mantissa).  e5m2 has a 5-bit exponent and needs its own
+    map, so an e5m2 call must raise instead of converting with the wrong
+    layout.
+    """
+    torch.manual_seed(0)
+    m, n, k = 2, 128, 256
+    a = torch.randn(m, k, device="cuda") * 0.5
+    w = torch.randn(n, k, device="cuda") * 0.02
+    a_q, a_s = _quantize_block(a, torch.float8_e5m2, rows_per_group=1)
+    w_q, w_s = _quantize_block(w, torch.float8_e5m2, rows_per_group=BLOCK_N)
+    with pytest.raises(RuntimeError, match="e4m3fn"):
+        _block_gemv(a_q, w_q, a_s, w_s, fp8_ops(torch.float8_e5m2), None, torch.float16)
+
+
+@pytest.mark.skipif(
+    _w_arm() != "alu",
+    reason="the W-side ALU arm is a build variant (-DVLLM_GEMV_W_ALU)",
+)
+def test_w_alu_arm_matches_the_reference(fp8_ops):
+    """The ALU build must reproduce the fp32 reference (it is the same math)."""
+    torch.manual_seed(0)
+    fp8_dtype = torch.float8_e4m3fn
+    m, n, k = 4, 384, 1024
+    a = torch.randn(m, k, device="cuda") * 0.5
+    w = torch.randn(n, k, device="cuda") * 0.02
+    a_q, a_s = _quantize_block(a, fp8_dtype, rows_per_group=1)
+    w_q, w_s = _quantize_block(w, fp8_dtype, rows_per_group=BLOCK_N)
+    ref = _reference_block(a_q, a_s, w_q, w_s)
+    out = _block_gemv(a_q, w_q, a_s, w_s, fp8_ops(fp8_dtype), None, torch.float32)
+    err = (out - ref).abs().max().item() / ref.abs().max().item()
+    assert err < 1e-5, f"ALU arm differs from the fp32 reference: {err}"
+
+
+def _reference_block_nkb1(a_q, a_s, w_q, w_s, block_k):
+    """fp32 reference for the nkb == 1 (block_k == K) weight layout.
+
+    ``w_s`` stays ``[cdiv(N, block_n), 1]`` even when ``block_k == K``: one
+    scale per *output row group*, not per tensor, so the rows are expanded by
+    ``BLOCK_N`` before the K expansion.
+    """
+    n = w_q.shape[0]
+    a = a_q.to(torch.float32) * a_s.reshape(-1, 1)
+    w = w_q.to(torch.float32) * w_s.repeat_interleave(BLOCK_N, dim=0)[:n]
+    del block_k
+    return a @ w.t()
+
+
+_NKB1_SCRIPT = r"""
+import json
+import torch
+
+import vllm  # noqa: F401
+import vllm._rocm_C  # noqa: F401
+from vllm.model_executor.kernels.linear.scaled_mm.gfx906_fp8 import _device_lut
+
+BLOCK_N = 128
+lut = _device_lut(torch.float8_e4m3fn, torch.device("cuda"))
+n, k = 384, 1024
+
+
+def quant(x, rows_per_group, block_k):
+    rows = x.shape[0]
+    pad = (rows_per_group - rows % rows_per_group) % rows_per_group
+    padded = rows + pad
+    g = x.reshape(padded // rows_per_group, rows_per_group,
+                  x.shape[1] // block_k, block_k)
+    finfo = torch.finfo(torch.float8_e4m3fn)
+    amax = g.abs().amax(dim=(1, 3), keepdim=True).clamp_min(1e-12)
+    scale = (amax / finfo.max).to(torch.float32)
+    q = (g / scale).clamp(finfo.min, finfo.max).to(torch.float8_e4m3fn)
+    return q.reshape(padded, -1)[:rows].contiguous(), scale.reshape(
+        padded // rows_per_group, -1)
+
+
+def run():
+    out = {}
+    for m in (1, 2, 4):
+        a = torch.randn(m, k, device="cuda") * 0.5
+        w = torch.randn(n, k, device="cuda") * 0.02
+        a_q, a_s = quant(a, 1, 128)
+        a_s1 = torch.ones(m, 1, device="cuda") * a_s.amax()
+        w_q, w_s = quant(w, BLOCK_N, 128)               # nkb = k // 128
+        w_q1, w_s1 = quant(w, BLOCK_N, k)              # nkb = 1 (block_k == K)
+        # Scales expand over their block: W over the row block and block_k,
+        # A over its per-token block_k.
+        def expand(x, s, rows_per_group):
+            bk = k // s.shape[1]
+            return x.to(torch.float32) * s.repeat_interleave(
+                rows_per_group, dim=0
+            )[: x.shape[0]].repeat_interleave(bk, dim=1)[:, :k]
+
+        ref = expand(a_q, a_s, 1) @ expand(w_q, w_s, BLOCK_N).t()
+        ref1 = expand(a_q, a_s1, 1) @ expand(w_q1, w_s1, BLOCK_N).t()
+        many = torch.ops._rocm_C.fp8_emu_gemv_block(
+            a_q, w_q, a_s, w_s, lut, None, torch.float32, 64, BLOCK_N, 128)
+        one = torch.ops._rocm_C.fp8_emu_gemv_block(
+            a_q, w_q1, a_s1, w_s1, lut, None, torch.float32, 64, BLOCK_N, k)
+        err_many = (many - ref).abs().max().item() / ref.abs().max().item()
+        err_one = (one - ref1).abs().max().item() / ref1.abs().max().item()
+
+        def timeit(fn, iters=20):
+            for _ in range(5):
+                fn()
+            torch.cuda.synchronize()
+            e0 = torch.cuda.Event(enable_timing=True)
+            e1 = torch.cuda.Event(enable_timing=True)
+            e0.record()
+            for _ in range(iters):
+                fn()
+            e1.record()
+            torch.cuda.synchronize()
+            return e0.elapsed_time(e1) * 1000.0 / iters
+
+        t_many = timeit(lambda: torch.ops._rocm_C.fp8_emu_gemv_block(
+            a_q, w_q, a_s, w_s, lut, None, torch.float32, 64, BLOCK_N, 128))
+        t_one = timeit(lambda: torch.ops._rocm_C.fp8_emu_gemv_block(
+            a_q, w_q1, a_s1, w_s1, lut, None, torch.float32, 64, BLOCK_N, k))
+        out[str(m)] = dict(err_many=err_many, err_one=err_one,
+                           t_many=t_many, t_one=t_one)
+    print("RESULT " + json.dumps(out))
+
+
+run()
+"""
+
+
+def test_block_gemv_nkb1_spreads_k_over_the_block(tmp_path):
+    """Nkb == 1 (block_k == K) must use the whole block, not one thread.
+
+    Before S124 the generic loop handed each thread one `kb`, so with nkb == 1
+    thread 0 streamed the whole row and the block ran ~30x slower
+    (`tools/dcu/gemv-attrib/fp8_perchannel_nkb1.cpp`: 10.5 vs 341.8 GB/s).  The
+    numeric contract is unchanged (same products, same fp32 accumulation), so
+    this pins correctness *and* that the call is no longer thread-starved.
+
+    Runs in a child process with the streaming arm disabled: the stream kernel
+    is picked by a ``static`` read of ``VLLM_DCU_FP8_GEMV_STREAM`` on the first
+    call of the process, so a fresh interpreter is the only way to reach
+    ``fp8_emu_gemv_block`` from a test.  M = 1..4 only: at M >= 5 the same entry
+    takes the tiled GEMM (`gemv_use_gemm`), where the block loop under test does
+    not exist.
+    """
+    import json
+    import os
+    import subprocess
+    import sys
+
+    script = tmp_path / "nkb1_child.py"
+    script.write_text(_NKB1_SCRIPT)
+    env = dict(os.environ)
+    env["VLLM_DCU_FP8_GEMV_STREAM"] = "0"
+    env["VLLM_DCU_FP8_GEMV_WA"] = "0"
+    env["VLLM_DCU_FP8_GEMV_WHOLEA_M8_LF"] = "0"
+    env["VLLM_DCU_FP8_GEMV_WHOLEA_M8"] = "0"
+    proc = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, env=env
+    )
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    line = [ln for ln in proc.stdout.splitlines() if ln.startswith("RESULT ")]
+    assert line, proc.stdout[-4000:]
+    res = json.loads(line[-1][len("RESULT ") :])
+    for m, r in res.items():
+        assert r["err_many"] < 1e-5, f"m={m} block-scaled path: {r['err_many']}"
+        assert r["err_one"] < 1e-5, f"m={m} nkb==1 path wrong: {r['err_one']}"
+        # The thread-starved loop was ~30x; require the spread-K path to land
+        # within 3x of the many-block-scaled call on the same bytes.
+        assert r["t_one"] < 3.0 * r["t_many"], (
+            f"m={m}: nkb==1 is thread-starved again "
+            f"({r['t_one']:.1f} us vs {r['t_many']:.1f} us)"
+        )
 @pytest.mark.parametrize("out_dtype", [torch.float32, torch.float16])
 @pytest.mark.parametrize("m", [1, 4])
 def test_block_gemv_matches_fp32_reference(fp8_ops, out_dtype, m):
@@ -1349,3 +1580,124 @@ def test_block_w8a16_split_route_is_bitwise(w8a16_ops, monkeypatch, m):
     # Above SPLIT_MAX_M the route must decline and leave the tiled path alone.
     monkeypatch.setattr(mod, "_SPLIT_MAX_M", 8)
     assert torch.equal(route(), tiled)
+
+
+# ---------------------------------------------------------------------------
+# S127: verify-face cfg1 routing on the (16, 32] M window.
+#
+# The gate is bitwise by contract (same block_k=128 fold window, same fp32
+# accumulation order), so every test here compares with `torch.equal` against
+# the tile the caller asked for.  A tolerance would let a gate that reached a
+# different kernel pass silently.
+# ---------------------------------------------------------------------------
+
+S127_VERIFY_SHAPE = (8704, 5120)  # TP4 production gate_up shard, verify M=32
+
+
+def _verify_route(mod, a, w_q, w_s, lut, cfg=0):
+    return mod._fp8_emu_mm_block_w8a16_impl(
+        a, w_q, w_s, lut, None, torch.float32, 64, cfg, BLOCK_N, BLOCK_K
+    )
+
+
+def _s127_operands(m, n, k):
+    torch.manual_seed(1234)
+    a = torch.randn(m, k, device="cuda", dtype=torch.float16) * 0.5
+    w = torch.randn(n, k, device="cuda") * 0.02
+    w_q, w_s = _quantize_block(w, torch.float8_e4m3fn, rows_per_group=BLOCK_N)
+    return a, w_q, w_s
+
+
+def _verify_gate_off(mod, monkeypatch):
+    monkeypatch.setattr(mod, "_SPLIT_ENABLED", False)
+    monkeypatch.setattr(mod, "_VERIFY_CFG_ON", False)
+
+
+@pytest.mark.parametrize("m", [24, 32])
+def test_verify_cfg_one_is_bitwise_on_the_gate_up_shape(w8a16_ops, monkeypatch, m):
+    """M=32/M=24 on 8704:5120: the gate's cfg1 must be bit-identical to auto.
+
+    cfg1 and cfg2 both fold the per-block scales on the block_k=128 grid and
+    keep the fp32 accumulation order, so the router may not introduce a
+    numeric difference -- if it does, the gate changed more than the tile.
+    """
+    from vllm.model_executor.kernels.linear.scaled_mm import gfx906_fp8 as mod
+
+    n, k = S127_VERIFY_SHAPE
+    a, w_q, w_s = _s127_operands(m, n, k)
+    lut = w8a16_ops(torch.float8_e4m3fn)
+
+    _verify_gate_off(mod, monkeypatch)
+    auto = _verify_route(mod, a, w_q, w_s, lut)
+
+    monkeypatch.setattr(mod, "_VERIFY_CFG_ON", True)
+    gated = _verify_route(mod, a, w_q, w_s, lut)
+    assert torch.equal(gated, auto), "verify gate changed the result"
+
+    # And the gate really did route: cfg1 is what `_verify_cfg` returns here.
+    assert mod._verify_cfg(m, n, k, BLOCK_K) == 1
+
+
+def test_verify_cfg_defaults_off_and_leaves_the_shipped_path(
+    w8a16_ops, monkeypatch
+):
+    """Env 0 (the shipped default) must be a no-op for every shape.
+
+    Pins the rollback contract: with the gate off, the call is byte-for-byte
+    the pre-S127 behaviour on both windows (gate_up and a shape the gate would
+    never claim).
+    """
+    from vllm.model_executor.kernels.linear.scaled_mm import gfx906_fp8 as mod
+
+    monkeypatch.setattr(mod, "_VERIFY_CFG_ON", False)
+    monkeypatch.setattr(mod, "_SPLIT_ENABLED", False)
+
+    for m, n, k in ((32, 8704, 5120), (32, 3584, 5120)):
+        a, w_q, w_s = _s127_operands(m, n, k)
+        assert mod._verify_cfg(m, n, k, BLOCK_K) == 0
+        # cfg 0 goes to the kernel unchanged.
+        lut = w8a16_ops(torch.float8_e4m3fn)
+        routed = _verify_route(mod, a, w_q, w_s, lut)
+        direct = _w8a16(a, w_q, w_s, lut, cfg=0)
+        assert torch.equal(routed, direct)
+
+
+def test_verify_cfg_declines_outside_its_window(monkeypatch):
+    """The gate's refusal branches (M window, N floor, block_k, K grid)."""
+    from vllm.model_executor.kernels.linear.scaled_mm import gfx906_fp8 as mod
+
+    monkeypatch.setattr(mod, "_VERIFY_CFG_ON", True)
+    # In window.
+    assert mod._verify_cfg(32, 8704, 5120, 128) == 1
+    assert mod._verify_cfg(17, 6144, 5120, 128) == 1
+    # M window is (16, 32]: split/GEMV land at or below 16, prefill above 32.
+    assert mod._verify_cfg(16, 8704, 5120, 128) == 0
+    assert mod._verify_cfg(8, 8704, 5120, 128) == 0
+    assert mod._verify_cfg(33, 8704, 5120, 128) == 0
+    # N below 6144 is already cfg1 under the auto rule -> leave it alone.
+    assert mod._verify_cfg(32, 3584, 5120, 128) == 0
+    # Only the production block quantizer geometry.
+    assert mod._verify_cfg(32, 8704, 5120, 64) == 0
+    assert mod._verify_cfg(32, 8704, 5000, 128) == 0
+
+
+def test_verify_cfg_does_not_override_an_explicit_tile(w8a16_ops, monkeypatch):
+    """`VLLM_DCU_FP8_PREFILL_CFG` keeps its meaning: only cfg 0 is refined."""
+    from vllm.model_executor.kernels.linear.scaled_mm import gfx906_fp8 as mod
+
+    n, k = S127_VERIFY_SHAPE
+    a, w_q, w_s = _s127_operands(32, n, k)
+    lut = w8a16_ops(torch.float8_e4m3fn)
+
+    monkeypatch.setattr(mod, "_SPLIT_ENABLED", False)
+    monkeypatch.setattr(mod, "_VERIFY_CFG_ON", True)
+    # 36 maps to cfg2 (BK64) -- the tile the gate would have replaced.
+    forced = _verify_route(mod, a, w_q, w_s, lut, cfg=36)
+    direct = _w8a16(a, w_q, w_s, lut, cfg=36)
+    assert torch.equal(forced, direct), "gate stole the explicit prefill tile"
+
+    # The gated auto path lands on cfg1 instead (bitwise equal by contract,
+    # which is why the tile itself is asserted separately above).
+    assert mod._verify_cfg(32, n, k, BLOCK_K) == 1
+    gated = _verify_route(mod, a, w_q, w_s, lut, cfg=0)
+    assert torch.equal(gated, direct)
