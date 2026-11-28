@@ -1,0 +1,21 @@
+[window:draft ] down_mlp=  1.62  gate_up=  5.26  gdn_qkvz=  1.99  out_proj=  0.71  qkv_fused=  0.34   total=  9.93 ms/step
+[window:verify] down_mlp= 19.70  gate_up= 49.04  gdn_qkvz= 15.42  out_proj=  6.62  qkv_fused=  3.35   total= 94.13 ms/step
+
+[whole 8 steps]
+  gate_up     65.00 launches/step (expect  64)   54.30 ms/step (52.2%)
+  down_mlp    69.12 launches/step (expect  64)   21.32 ms/step (20.5%)
+  gdn_qkvz    48.50 launches/step (expect  48)   17.41 ms/step (16.7%)
+  out_proj    65.00 launches/step (expect  64)    7.33 ms/step ( 7.0%)
+  qkv_fused   12.38 launches/step (expect  16)    3.69 ms/step ( 3.5%)
+  face total = 104.05 ms/step   (window method said 104.05)
+
+[routing: only shapes with a >=1.20x measured gain change tile]
+  gdn_qkvz  cfg1 1.000x   17.41 ->  17.41 ms/step  [KEEP]
+  out_proj  cfg1 1.000x    7.33 ->   7.33 ms/step  [KEEP]
+  gate_up   cfg1 1.335x   54.30 ->  40.67 ms/step  [ROUTE]
+  down_mlp  cfg1 1.000x   21.32 ->  21.32 ms/step  [KEEP]
+  qkv_fused cfg1 1.004x    3.69 ->   3.69 ms/step  [KEEP]
+  routed face = 90.42 ms/step  1.1507x  save 13.63 ms/step
+  kill line 1.15x -> DEAD HEAT -- inside the +-0.005 measurement band  (margin +0.0007x)
+
+[C=8 projection, same methodology] step 149.31 -> 135.68 ms (-9.1%), agg 148.3 -> 163.2 tok/s (+10.0%)

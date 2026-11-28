@@ -1,0 +1,32 @@
+gate_up   N=8704  K=5120  M=24  auto=  818.0  cfg1=  609.6  cfg2=  818.6  cfg4=  775.9  cfg5=  609.5   best=cfg5  1.342x   max|d|=0.0624 (3.02e-04 of peak)
+gate_up   N=8704  K=5120  M=32  auto=  823.0  cfg1=  616.3  cfg2=  822.9  cfg4=  793.2  cfg5=  616.3   best=cfg1  1.335x   max|d|=0.0623 (2.97e-04 of peak)
+down_mlp  N=5120  K=4352  M=24  auto=  303.8  cfg1=  303.6  cfg2=  465.2  cfg4=  398.2  cfg5=  303.5   best=cfg5  1.001x   max|d|=0.0610 (3.56e-04 of peak)
+down_mlp  N=5120  K=4352  M=32  auto=  307.2  cfg1=  306.9  cfg2=  467.9  cfg4=  406.8  cfg5=  307.1   best=cfg1  1.001x   max|d|=0.0623 (2.75e-04 of peak)
+gdn_qkvz  N=4096  K=5120  M=24  auto=  356.8  cfg1=  357.0  cfg2=  546.6  cfg4=  466.7  cfg5=  356.7   best=cfg5  1.000x   max|d|=0.0624 (3.05e-04 of peak)
+gdn_qkvz  N=4096  K=5120  M=32  auto=  361.9  cfg1=  362.0  cfg2=  550.3  cfg4=  478.3  cfg5=  362.0   best=auto  1.000x   max|d|=0.0625 (2.63e-04 of peak)
+o_proj    N=5120  K=1536  M=24  auto=  112.2  cfg1=  112.5  cfg2=  170.5  cfg4=  148.3  cfg5=  112.4   best=auto  1.000x   max|d|=0.0312 (2.46e-04 of peak)
+o_proj    N=5120  K=1536  M=32  auto=  113.4  cfg1=  113.4  cfg2=  171.2  cfg4=  151.5  cfg5=  113.3   best=cfg5  1.001x   max|d|=0.0312 (2.50e-04 of peak)
+q_proj    N=3072  K=5120  M=24  auto=  292.8  cfg1=  292.7  cfg2=  276.3  cfg4=  314.1  cfg5=  292.7   best=cfg2  1.060x   max|d|=0.0618 (3.10e-04 of peak)
+q_proj    N=3072  K=5120  M=32  auto=  295.8  cfg1=  296.0  cfg2=  277.8  cfg4=  322.1  cfg5=  295.7   best=cfg2  1.065x   max|d|=0.0624 (3.31e-04 of peak)
+
+weighted verify face (verify + draft ms/step, from wp0_truth_table.md §2):
+  gate_up   face  54.26 ms/step  auto:54.26-> 54.26  cfg1:54.26-> 40.63  cfg2:54.26-> 54.25  cfg4:54.26-> 52.30  cfg5:54.26-> 40.63
+  down_mlp  face  21.47 ms/step  auto:21.47-> 21.47  cfg1:21.47-> 21.45  cfg2:21.47-> 32.70  cfg4:21.47-> 28.43  cfg5:21.47-> 21.46
+  gdn_qkvz  face  17.22 ms/step  auto:17.22-> 17.22  cfg1:17.22-> 17.22  cfg2:17.22-> 26.18  cfg4:17.22-> 22.76  cfg5:17.22-> 17.22
+  o_proj    face   7.32 ms/step  auto:7.32->  7.32  cfg1:7.32->  7.32  cfg2:7.32-> 11.05  cfg4:7.32->  9.78  cfg5:7.32->  7.31
+  q_proj    face   3.70 ms/step  auto:3.70->  3.70  cfg1:3.70->  3.70  cfg2:3.70->  3.47  cfg4:3.70->  4.03  cfg5:3.70->  3.70
+  baseline face = 103.97 ms/step
+  all->auto : face 103.97 ms/step  1.0000x  save  0.00 ms/step
+  all->cfg1 : face  90.33 ms/step  1.1510x  save 13.64 ms/step
+  all->cfg2 : face 127.66 ms/step  0.8144x  save -23.69 ms/step
+  all->cfg4 : face 117.29 ms/step  0.8864x  save -13.32 ms/step
+  all->cfg5 : face  90.33 ms/step  1.1510x  save 13.64 ms/step
+
+per-shape gate (>=1.20x only), best cfg per shape:
+  gate_up   cfg1  1.335x  54.26 -> 40.63 ms/step  [ROUTE]
+  down_mlp  keep auto (1.001x best)  [KEEP]
+  gdn_qkvz  keep auto (1.000x best)  [KEEP]
+  o_proj    keep auto (1.001x best)  [KEEP]
+  q_proj    keep auto (1.065x best)  [KEEP]
+  gated face = 90.34 ms/step  1.1508x  save 13.63 ms/step
+  kill line 1.15x -> PASS

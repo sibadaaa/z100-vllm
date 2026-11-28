@@ -1,0 +1,4 @@
+gate_up   N=8704  K=5120  M=32  split4xMS8 0.9980 ms  tiled 0.8242 ms  split/tiled 0.826x
+qkv       N=2048  K=5120  M=32  split4xMS8 0.3023 ms  tiled 0.2952 ms  split/tiled 0.977x
+down      N=1280  K=4352  M=32  split4xMS8 0.1939 ms  tiled 0.2511 ms  split/tiled 1.295x
+o_proj    N=1280  K=1536  M=32  split4xMS8 0.2075 ms  tiled 0.0927 ms  split/tiled 0.447x

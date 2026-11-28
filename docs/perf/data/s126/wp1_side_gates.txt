@@ -1,0 +1,8 @@
+1) bitwise parity vs auto (block_k=128):
+2) S125 split-4xMS8 vs tiled auto
+3) split-K bound (python chunks + fp32 sum)
+  gate_up   bitwise: cfg1=True cfg5=True cfg36=True cfg38=True | split4/tiled=1.463x | k2/tiled=1.315x k4/tiled=1.400x
+  down_mlp  bitwise: cfg1=True cfg5=True cfg36=True cfg38=True | split4/tiled=1.907x | k2/tiled=1.495x k4/tiled=2.204x
+  gdn_qkvz  bitwise: cfg1=True cfg5=True cfg36=True cfg38=True | split4/tiled=1.902x | k2/tiled=1.404x k4/tiled=1.573x
+  o_proj    bitwise: cfg1=True cfg5=True cfg36=True cfg38=True | split4/tiled=2.008x | k2/tiled=1.778x k4/tiled=3.419x
+  q_proj    bitwise: cfg1=True cfg5=True cfg36=True cfg38=True | split4/tiled=1.888x | k2/tiled=1.413x k4/tiled=1.922x
