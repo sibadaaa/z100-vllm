@@ -124,6 +124,30 @@ _PREFILL_CFG_ENV = "VLLM_DCU_FP8_PREFILL_CFG"
 # layer of every step, including decode where the value is unused).
 _PREFILL_CFG_RAW = os.environ.get(_PREFILL_CFG_ENV, "0").strip().lower()
 
+# S127: verify-face tile routing on the (16, 32] M window.
+#
+# The cfg-0 auto rule in `w8a16_cfg` sends every N >= 6144 call to cfg2
+# (BK=64, 32x64, 256 threads).  Its 220 VGPR puts one CTA on a CU
+# (256 * 220 = 56320 > 65536 / 2), while cfg1 (BK=32) needs 124 and fits two.
+# The production TP4 gate_up shard (8704:5120, verify M=32) runs 136 CTAs:
+# with one resident that is 3 waves instead of 2.  S126 measured 823.2 ->
+# 616.6 us (1.335x, 9 interleaved rounds, spread 0.3%) and `torch.equal` on
+# every tile x auto, i.e. the BK change folds scales on the same block_k=128
+# window and keeps the fp32 accumulation order -- no sign-off surface.
+#
+# Refusal-style gate (same shape as the kernel-side selectors): only the
+# (16, 32] window, only block_k == 128, only K on the 128 grid, and only
+# N >= 6144 (below it the auto rule already picks cfg1, so returning 0 keeps
+# the call on exactly today's path).  Default off, and it never overrides an
+# explicit VLLM_DCU_FP8_PREFILL_CFG tile: the caller only consults it when the
+# prefill knob resolved to cfg 0 (auto).
+_VERIFY_CFG_ENV = "VLLM_DCU_FP8_VERIFY_CFG"
+_VERIFY_CFG_RAW = os.environ.get(_VERIFY_CFG_ENV, "0").strip().lower()
+_VERIFY_CFG_ON = _VERIFY_CFG_RAW in ("1", "true", "on", "auto")
+_VERIFY_MIN_M = 16
+_VERIFY_MAX_M = 32
+_VERIFY_MIN_N = 6144
+
 
 # ---------------------------------------------------------------------------
 # S99: per-channel int8 prefill GEMM with in-op fp8 staging.
@@ -282,6 +306,40 @@ def _prefill_cfg(M: int, N: int) -> int:
             return 10
         return 5
     return int(raw)
+
+
+def _verify_cfg(M: int, N: int, K: int, block_k: int) -> int:
+    """S127 verify-face tile override for the (16, 32] M window.
+
+    Returns cfg 1 (BK=32, 32x64) only when all of the gate's conditions hold;
+    otherwise 0, meaning "keep the caller's cfg" (the auto rule, or an explicit
+    ``VLLM_DCU_FP8_PREFILL_CFG`` tile -- the caller decides whether to ask).
+
+    The window exists because the tiled W8A16 GEMM starts at M = 16 and the
+    production verify batch tops out at M = 32 (TP4, MAX_SEQS=8, MTP k=3 ->
+    capture rounds the verify rows up to 32); N >= 6144 is exactly where the
+    kernel's auto rule leaves cfg1, so no other shape changes tile.
+
+    Args:
+        M: Token count of the call.
+        N: Output width (``w.shape[0]``).
+        K: Reduction length (``a.shape[1]``).
+        block_k: Weight block columns.
+
+    Returns:
+        1 to route to cfg1, or 0 to leave the caller's tile untouched.
+
+    """
+    if not _VERIFY_CFG_ON:
+        return 0
+    if not (_VERIFY_MIN_M < M <= _VERIFY_MAX_M):
+        return 0
+    if block_k != 128 or K % 128 != 0:
+        return 0
+    if N < _VERIFY_MIN_N:
+        return 0
+    return 1
+
 
 _FP8_EMU_MM_OP = "vllm::fp8_emu_mm"
 
@@ -566,7 +624,9 @@ def _fp8_emu_mm_block_w8a16_impl(
         bias: Optional ``[N]`` bias in ``out_dtype``.
         out_dtype: Output dtype.
         nthreads: Decode GEMV launch width.
-        cfg: Tile selector for the M > GEMV-max arm; 0 = the kernel's auto rule.
+        cfg: Tile selector for the M > GEMV-max arm; 0 = the kernel's auto rule
+            (which the S127 verify gate may refine to cfg1 on the (16, 32]
+            window; a non-zero tile is passed through untouched).
         block_n: Weight block rows.
         block_k: Weight block columns.
 
@@ -587,6 +647,10 @@ def _fp8_emu_mm_block_w8a16_impl(
             for s0 in range(0, a.shape[0], _GEMV_MS_MAX)
         ]
         return torch.cat(parts, dim=0) if len(parts) > 1 else parts[0]
+    if cfg == 0:
+        # S127: only the auto rule is refined; an explicit prefill tile keeps
+        # its meaning (the knob is the operator's, the gate is ours).
+        cfg = _verify_cfg(a.shape[0], w.shape[0], a.shape[1], block_k) or cfg
     return torch.ops._rocm_C.fp8_emu_gemm_block_w8a16(
         a, w, w_s, lut, bias, out_dtype, nthreads, cfg, block_n, block_k
     )

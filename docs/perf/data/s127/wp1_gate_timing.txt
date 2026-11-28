@@ -1,0 +1,7 @@
+Failed to import from amdsmi with ModuleNotFoundError("No module named 'amdsmi'")
+gate_up    N=8704  K=5120  M=32  auto=  823.9us  gated=  617.2us  gain=1.335x  spread 0.1%/0.1%  windows-gate->cfg1
+down_mlp   N=5120  K=4352  M=32  auto=  307.8us  gated=  307.9us  gain=1.000x  spread 0.0%/1.1%  windows-gate->cfg0
+gdn_qkvz   N=4096  K=5120  M=32  auto=  362.1us  gated=  362.2us  gain=1.000x  spread 1.0%/0.1%  windows-gate->cfg0
+out_proj   N=5120  K=1536  M=32  auto=  114.1us  gated=  114.1us  gain=1.000x  spread 0.1%/0.1%  windows-gate->cfg0
+qkv_fused  N=3584  K=5120  M=32  auto=  297.2us  gated=  297.2us  gain=1.000x  spread 1.2%/0.1%  windows-gate->cfg0
+-> /home/lyh/z100-vllm/docs/perf/data/s127/wp1_gate_timing.json

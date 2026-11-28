@@ -281,6 +281,13 @@ if TYPE_CHECKING:
     # Upper M the split route may claim; above it the tiled GEMM keeps serving
     # (the split gain falls to 1.11x at M=32).
     VLLM_DCU_FP8_GEMV_SPLIT_MAX_M: int = 16
+    # S127: on the (16, 32] M window the W8A16 tiled GEMM's auto tile rule
+    # sends every N >= 6144 call to cfg2 (BK=64, 220 VGPR = 1 CTA/CU); cfg1
+    # (BK=32, 124 VGPR = 2 CTA/CU) is 1.335x faster there on the production TP4
+    # gate_up shape (823.2 -> 616.6 us, bit-identical output).  "0" (default)
+    # keeps today's auto rule; "1" lets the gate pick cfg1 for that window.
+    # Registered because it changes which tile a captured graph contains.
+    VLLM_DCU_FP8_VERIFY_CFG: str = "0"
     # Bypass the ``torch.ops.vllm.fp8_emu_mm*`` custom_op wrappers and call the
     # raw ``torch.ops._rocm_C`` kernel directly while eager.  The custom_op
     # exists only to give Dynamo a shape contract (S11k); under
@@ -1695,6 +1702,10 @@ environment_variables: dict[str, Callable[[], Any]] = {
     "VLLM_DCU_FP8_GEMV_SPLIT_MAX_M": lambda: int(
         os.getenv("VLLM_DCU_FP8_GEMV_SPLIT_MAX_M", "16")
     ),
+    # S127 verify-face cfg1 routing (see the field note).
+    "VLLM_DCU_FP8_VERIFY_CFG": lambda: os.getenv(
+        "VLLM_DCU_FP8_VERIFY_CFG", "0"
+    ).strip().lower(),
     # gfx906 fp8 emulation call-path shortcuts (see the annotations above).
     # Default OFF so both the compile-safe custom_op path and the unfused
     # quantizer stay the shipped behaviour; "1" opts in for A/B.

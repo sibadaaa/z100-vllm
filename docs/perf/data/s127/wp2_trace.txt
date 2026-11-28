@@ -1,0 +1,13 @@
+== s127base  steps=8 kernels=10848
+   cfg<64, 32, 64, 2, 4      n=  520 (  65.0/step) mean   833.3 us  total   54.16 ms/step
+   cfg<32, 32, 64, 2, 4      n= 1560 ( 195.0/step) mean   255.1 us  total   49.75 ms/step
+   cfg                       n=  384 (  48.0/step) mean     4.9 us  total    0.24 ms/step
+   face total 104.15 ms/step
+== s127gate  steps=8 kernels=10848
+   cfg<32, 32, 64, 2, 4      n= 2080 ( 260.0/step) mean   344.1 us  total   89.48 ms/step
+   cfg                       n=  384 (  48.0/step) mean     4.9 us  total    0.24 ms/step
+   face total 89.71 ms/step
+
+face 104.15 -> 89.71 ms/step  save 14.43 ms (13.86%)  gain 1.1609x
+launches/step base={'<32, 32, 64, 2, 4': 195.0, '': 48.0, '<64, 32, 64, 2, 4': 65.0}
+launches/step gate={'<32, 32, 64, 2, 4': 260.0, '': 48.0}

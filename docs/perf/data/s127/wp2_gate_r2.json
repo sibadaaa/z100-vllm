@@ -1,0 +1,84 @@
+{
+ "arm": "gate",
+ "round": 2,
+ "fp": "a96dae01b372698d",
+ "gate": "1",
+ "base": "http://127.0.0.1:8010",
+ "sentinel": {},
+ "c8": {
+  "conc": 8,
+  "gen": 384,
+  "seed0": 7500,
+  "agg": {
+   "conc": 8,
+   "n_err": 0,
+   "n_ok": 8,
+   "total_tokens": 3072,
+   "agg_tps_all_live": 178.88107096490702,
+   "agg_tps_sum_streams": 214.92116299442645,
+   "mean_tpot_ms": 37.371040493804784,
+   "mean_stream_tps": 26.865145374303307,
+   "mean_step_p50_ms": 127.53417393787458,
+   "mean_tok_per_step": 3.6982581709202336,
+   "mean_ttft_ms": 12236.097896374304,
+   "max_decode_ms": 15468.610083000385
+  },
+  "md5": [
+   "0cefde7acd6f4d0dc00e397b8d75900a",
+   "59dc55238d24791dad1db4c960f76044",
+   "e4aba5083f306fdebdbb7390a279ce40",
+   "b4845b5b730f8b63f06413e5605ba902",
+   "cfc108b5326f09bb8bb8d22a2007b9b5",
+   "a2fba0a606914b3cec90e1e79abf005a",
+   "9da35521992df37d562d03ff09bbb8b8",
+   "5d3cf51cdfed67e9451113a5355fbfd4"
+  ],
+  "md5_join": "16e7043fb9167e98536392baf76fc466",
+  "step_ms_p50_streams": [
+   127.5431704998482,
+   127.53815950054559,
+   127.54333000339102,
+   127.54035550096887,
+   127.55003949860111,
+   127.53944500218495,
+   127.50715799484169,
+   127.51173350261524
+  ],
+  "step_ms_p50_mean": 127.53417393787458,
+  "errors": []
+ },
+ "c4": {
+  "conc": 4,
+  "gen": 384,
+  "seed0": 8500,
+  "agg": {
+   "conc": 4,
+   "n_err": 0,
+   "n_ok": 4,
+   "total_tokens": 1536,
+   "agg_tps_all_live": 140.82984371218507,
+   "agg_tps_sum_streams": 145.8385638086867,
+   "mean_tpot_ms": 27.457602526118116,
+   "mean_stream_tps": 36.45964095217167,
+   "mean_step_p50_ms": 102.84943524948176,
+   "mean_tok_per_step": 3.8511213235294117,
+   "mean_ttft_ms": 6760.476941746674,
+   "max_decode_ms": 10906.779128003109
+  },
+  "md5": [
+   "ddc7f5d4e2685a3edd66b23a6bb2dcc0",
+   "91ddeec91436137b01d681324cf41305",
+   "1799017554edfb3ce2a5a888a74bce45",
+   "7cef48cc92b8049d6a49830bbc5dc75e"
+  ],
+  "md5_join": "57fe6491f0cf434de8eb5a1baef2e7ce",
+  "step_ms_p50_streams": [
+   102.86569650270394,
+   102.8318565004156,
+   102.8472914986196,
+   102.8528964961879
+  ],
+  "step_ms_p50_mean": 102.84943524948176,
+  "errors": []
+ }
+}

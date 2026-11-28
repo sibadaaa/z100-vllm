@@ -1,0 +1,13 @@
+Failed to import from amdsmi with ModuleNotFoundError("No module named 'amdsmi'")
+[env] VLLM_DCU_FP8_VERIFY_CFG='0' on=False window=(16,32] Nmin=6144
+M=24  gate_up    N=8704  K=5120  gate->cfg0/on:cfg1  bitwise=True  gate_off==cfg0:True  max|Δ|=0.000e+00
+M=24  down_mlp   N=5120  K=4352  gate->cfg0/on:cfg0  bitwise=True  gate_off==cfg0:True  max|Δ|=0.000e+00
+M=24  gdn_qkvz   N=4096  K=5120  gate->cfg0/on:cfg0  bitwise=True  gate_off==cfg0:True  max|Δ|=0.000e+00
+M=24  out_proj   N=5120  K=1536  gate->cfg0/on:cfg0  bitwise=True  gate_off==cfg0:True  max|Δ|=0.000e+00
+M=24  qkv_fused  N=3584  K=5120  gate->cfg0/on:cfg0  bitwise=True  gate_off==cfg0:True  max|Δ|=0.000e+00
+M=32  gate_up    N=8704  K=5120  gate->cfg0/on:cfg1  bitwise=True  gate_off==cfg0:True  max|Δ|=0.000e+00
+M=32  down_mlp   N=5120  K=4352  gate->cfg0/on:cfg0  bitwise=True  gate_off==cfg0:True  max|Δ|=0.000e+00
+M=32  gdn_qkvz   N=4096  K=5120  gate->cfg0/on:cfg0  bitwise=True  gate_off==cfg0:True  max|Δ|=0.000e+00
+M=32  out_proj   N=5120  K=1536  gate->cfg0/on:cfg0  bitwise=True  gate_off==cfg0:True  max|Δ|=0.000e+00
+M=32  qkv_fused  N=3584  K=5120  gate->cfg0/on:cfg0  bitwise=True  gate_off==cfg0:True  max|Δ|=0.000e+00
+[summary] routed 2/10 cells, all bitwise=True, off-noop=True -> /home/lyh/z100-vllm/docs/perf/data/s127/wp1_gate_parity.json
