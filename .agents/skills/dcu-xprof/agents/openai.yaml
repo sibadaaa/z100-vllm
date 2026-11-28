@@ -1,0 +1,4 @@
+interface:
+  display_name: "DCU xprof Profiling"
+  short_description: "Profile DCU kernels/services with the DAS xprofiler tool."
+  default_prompt: "Use $dcu-xprof to profile this kernel/service on the DCU."
