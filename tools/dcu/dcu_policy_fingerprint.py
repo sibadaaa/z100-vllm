@@ -236,6 +236,15 @@ KNOBS: list[dict] = [
         note="mapped to kernel route 0/1/2 at layers/utils.py:558",
     ),
     dict(
+        name="VLLM_DCU_BF16_GEMV_EXACTM",
+        kind="cxx_int",
+        default=1,
+        src="csrc/rocm/bf16_emu_gemv.cu:277",
+        post="bf16_exactm",
+        note="S124: 1 (default) = exact-M uint4 bf16 GEMV instances when the "
+             "shape gate passes, 0 = pre-S124 MS-slot dword kernels",
+    ),
+    dict(
         name="VLLM_DCU_FP8_GEMV_MAX_M",
         kind="int",
         default=8,
@@ -443,6 +452,15 @@ KNOBS: list[dict] = [
         envs=True,
         note="S117b WP-A upper M of the split route; above it the tiled GEMM "
              "serves (split gain falls to 0.97x at M=32)",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_VERIFY_CFG",
+        kind="str_lower",
+        default="0",
+        src="vllm/envs.py:290",
+        post="verify_cfg",
+        note="S127: 0=auto tile (shipped), 1=refine the (16,32] verify window on "
+             "N>=6144 to cfg1 (BK32; gate_up 1.335x, bit-identical)",
     ),
     dict(
         name="VLLM_DCU_FP8_GEMV_M1",
@@ -1139,6 +1157,14 @@ KNOBS: list[dict] = [
         note="S56 WP3 long-context prefill through the same HIP inner loop",
     ),
     dict(
+        name="VLLM_GFX906_ATTN_PREFILL_ROW_HIP",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:246",
+        note="S130 L2.5 multi-row prefill: one HIP inner call per row + one "
+             "shared reduce (adopted 2026-11-27, C=4x8k -32.0% admission)",
+    ),
+    dict(
         name="VLLM_GFX906_CONV_PREFILL_DRAIN",
         kind="bool",
         default=False,
@@ -1521,6 +1547,11 @@ def _post_bf16_route(value, raw, ctx):
     return "auto", [f"VLLM_DCU_BF16_ROUTE={raw!r} unrecognized -> auto"]
 
 
+def _post_bf16_exactm(value, raw, ctx):
+    # bf16_emu_gemv.cu:277 -- unset or non-zero = exact-M, explicit 0 = old path.
+    return _atoi(raw) != 0 if raw is not None else True, []
+
+
 def _post_emu_tri(value, raw, ctx):
     """gfx906_common.gfx906_emu_enabled: explicit tri-state wins over master."""
     tri = _tri_state(raw)
@@ -1618,6 +1649,14 @@ def _post_prefill_cfg(value, raw, ctx):
             f"VLLM_DCU_FP8_PREFILL_CFG={raw!r}: int() raises at the first "
             "prefill GEMM (gfx906_fp8.py:_prefill_cfg)"
         ) from None
+
+
+def _post_verify_cfg(value, raw, ctx):
+    # gfx906_fp8.py:_VERIFY_CFG_ON -- only the auto tile is refined, and only
+    # for (16, 32] x N>=6144; every other token leaves the call on cfg 0.
+    if str(value or "").strip().lower() in ("1", "true", "on", "auto"):
+        return 1, []
+    return 0, []
 
 
 def _post_decode_cfg(value, raw, ctx):
@@ -1793,6 +1832,7 @@ POSTS = {
     "arch_auto": _post_arch_auto,
     "bf16_policy": _post_bf16_policy,
     "bf16_route": _post_bf16_route,
+    "bf16_exactm": _post_bf16_exactm,
     "emu_tri": _post_emu_tri,
     "w8a16_tri": _post_w8a16_tri,
     "fp16_prefill_tri": _post_fp16_prefill_tri,
@@ -1800,6 +1840,7 @@ POSTS = {
     "int8_gemv_max_m": _post_int8_gemv_max_m,
     "fp16_min_m": _post_fp16_min_m,
     "prefill_cfg": _post_prefill_cfg,
+    "verify_cfg": _post_verify_cfg,
     "decode_cfg": _post_decode_cfg,
     "stream_max_m": _post_stream_max_m,
     "gemv_stream": _post_gemv_stream,
@@ -1827,14 +1868,27 @@ POSTS = {
 def _service_argv_derived(warnings: list[str]) -> dict:
     """Service knobs that live in the launcher argv, not in ``VLLM_*`` env.
 
-    ``serve_deploy.sh`` / ``launch_mtp2.sh`` turn two env values into CLI flags
-    (``--max-num-seqs`` and ``--compilation-config``).  They change the served
-    policy as much as any kernel switch, so they are hashed here instead of
-    being invisible (S118: MAX_SEQS 2 -> 8 and capture [1,2,4,8] ->
-    [1,2,4,8,16,32] on TP=4).
+    ``serve_deploy.sh`` / ``launch_mtp2.sh`` turn env values into CLI flags
+    (``--max-num-seqs``, ``--compilation-config`` and
+    ``--max-num-batched-tokens``).  They change the served policy as much as
+    any kernel switch, so they are hashed here instead of being invisible
+    (S118: MAX_SEQS 2 -> 8 and capture [1,2,4,8] -> [1,2,4,8,16,32] on TP=4;
+    S128: MBT drives the chunked-prefill admission shape).
     """
     max_seqs_raw = os.environ.get("MAX_SEQS")
     max_seqs = 4 if max_seqs_raw is None else _atoi(max_seqs_raw)
+
+    mbt_raw = os.environ.get("MBT")
+    # launch_mtp2.sh L28: MBT="${MBT:-8192}".  The per-step token budget is the
+    # admission policy (S128), so the default must be hashed too.
+    if mbt_raw is None or str(mbt_raw).strip() == "":
+        mbt = 8192
+    else:
+        try:
+            mbt = int(str(mbt_raw).strip())
+        except ValueError:
+            mbt = "!ERR"
+            _warn(warnings, f"MBT={mbt_raw!r}: not an integer")
 
     capture_raw = os.environ.get("COMPILATION_CONFIG")
     if capture_raw is None:
@@ -1847,7 +1901,7 @@ def _service_argv_derived(warnings: list[str]) -> dict:
             _warn(warnings, f"COMPILATION_CONFIG={capture_raw!r}: {exc}")
         else:
             capture = "-" if sizes is None else ",".join(str(int(s)) for s in sizes)
-    return {"MAX_SEQS": max_seqs, "CAPTURE_SIZES": capture}
+    return {"MAX_SEQS": max_seqs, "CAPTURE_SIZES": capture, "MBT": mbt}
 
 
 # ---------------------------------------------------------------------------
@@ -2473,6 +2527,31 @@ def _selftest() -> int:
             "FP8_GEMV_STREAM=-1 -> 0",
         )
         with_env(VLLM_DCU_FP8_GEMV_STREAM=None)
+
+        # 12b. S128: the per-step token budget is a served-policy knob.
+        saved_mbt = os.environ.pop("MBT", None)
+        mbt_default = collect()
+        check(
+            effective(mbt_default, "MBT") == 8192,
+            "MBT unset -> 8192 (launch_mtp2.sh default)",
+        )
+        mbt_16k = with_env(MBT="16384")
+        check(
+            effective(mbt_16k, "MBT") == 16384,
+            "MBT=16384 -> effective 16384",
+        )
+        check(
+            mbt_16k["fingerprint"] != mbt_default["fingerprint"],
+            "MBT changes the fingerprint",
+        )
+        mbt_bad = with_env(MBT="8k")
+        check(
+            effective(mbt_bad, "MBT") == "!ERR",
+            "MBT=8k -> !ERR (not an integer)",
+        )
+        with_env(MBT=None)
+        if saved_mbt is not None:
+            os.environ["MBT"] = saved_mbt
 
         restore = with_env()
         check(

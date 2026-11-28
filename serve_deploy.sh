@@ -83,11 +83,23 @@ export VLLM_DCU_CUSTOM_AR="${VLLM_DCU_CUSTOM_AR:-1}"
 export VLLM_DCU_CUSTOM_AR_ALLOC="${VLLM_DCU_CUSTOM_AR_ALLOC:-finegrained}"
 export VLLM_CUSTOM_ALLREDUCE_ALGO="${VLLM_CUSTOM_ALLREDUCE_ALGO:-oneshot}"
 # S34-WP2 AR size 门：128 KiB 是 push 微基准甜点（c4 −4.6 ms/step）。
-export VLLM_DCU_CUSTOM_AR_MAX_KIB="${VLLM_DCU_CUSTOM_AR_MAX_KIB:-128}"
+# S121（2026-11-24 采纳，签收记录见 runs/s121-window/RESULT.md §10）：
+# verify 的 320 KiB payload 跨过 128 KiB 门后进 custom push +
+# RMSNorm 融合尾声，C=8 -5.99 ms / C=4 -8.59 ms（trace 归因见
+# runs/s121-window/attribute_adopt.txt）。有损面 = push/RCCL 归约序。
+# 回滚 = 改回 128 再 restart。
+export VLLM_DCU_CUSTOM_AR_MAX_KIB="${VLLM_DCU_CUSTOM_AR_MAX_KIB:-512}"
 
 # ── GEMV / GEMM 路由（decode 小 batch）──────────────────────────────────────
 export VLLM_DCU_FP8_GEMV_STREAM_ROWS="${VLLM_DCU_FP8_GEMV_STREAM_ROWS:-4}"  # S34-WP3
 export VLLM_DCU_FP8_GEMV_M1="${VLLM_DCU_FP8_GEMV_M1:-1}"
+# S121（2026-11-24 采纳）：M<=32 的小 GEMM 走 rocBLAS 而不是 triton_matmul。
+# trace 实测 triton_matmul 15.22 -> 0 ms/步（48 次 in_proj N=12 占 12.7，
+# lm_head 占 2.5）；代价是 lm_head M=16 被同一条规则切到 rocBLAS +3.99 ms/步，
+# 净收益已扣除（C=4 -9.44 ms）。有损面 = 小 GEMM 累加序（C<=2 逐位不变）。
+# 回滚 = 删掉本行（= off）再 restart。
+export VLLM_DCU_SMALLM_GEMM="${VLLM_DCU_SMALLM_GEMM:-rocblas}"
+
 # S89 G2：M=12（MTP verify 形状）走 EXACT 流式臂；内核上限会 clamp 成 8。
 export VLLM_DCU_FP8_GEMV_MAX_M="${VLLM_DCU_FP8_GEMV_MAX_M:-16}"
 export VLLM_DCU_FP8_GEMV_WA="${VLLM_DCU_FP8_GEMV_WA:-1}"            # S41-A1 wholea
@@ -107,6 +119,14 @@ export VLLM_DCU_FP8_GEMV_ROWS_HI="${VLLM_DCU_FP8_GEMV_ROWS_HI:-1}"
 # M=32（C=8@MS8）不适用（x0.97）——SPLIT_MAX_M=16 默认即实测边界。
 # 回滚 = 默认值改 0 再 restart（无 .so 变更）。
 export VLLM_DCU_FP8_GEMV_SPLIT="${VLLM_DCU_FP8_GEMV_SPLIT:-1}"
+# S127（2026-11-26 采纳，签收记录见 .s127/README.md）：verify 面 (16,32] × N>=6144
+# 的 tiled W8A16 从 auto 的 cfg2（BK64，220 VGPR = 每 CU 驻 1 CTA）改 cfg1
+# （BK32，124 VGPR = 驻 2）。TP4 gate_up 8704:5120（verify M=32，正是生产批）
+# 823 → 617 us/launch；服务级 C=8 step 142.20 → 127.53 ms（−14.67 ms，−10.3%），
+# C=4 102.36 → 102.52（+0.16，噪声内），C=1/C=2 贪心逐位不变。
+# 数值面：逐位一致（同 block_k=128 折算窗口、同 fp32 累加序，torch.equal 全 True），
+# **免质量签收**。回滚 = 默认值改 0 再 restart（无 .so 变更）。
+export VLLM_DCU_FP8_VERIFY_CFG="${VLLM_DCU_FP8_VERIFY_CFG:-1}"
 export VLLM_DCU_FP16_GEMV_STREAM="${VLLM_DCU_FP16_GEMV_STREAM:-1}"  # S40-B1 lm_head
 # S103 WP-D：M=2..8 的 lm_head 单趟读（同一份权重只读一遍）。
 # 服务级实测：step 58.88 → 57.72 ms（-1.95%），TPOT 15.77 → 15.47。回滚 = 设 0。
@@ -125,6 +145,25 @@ export VLLM_GFX906_ATTN_DECODE_HIP_INNER="${VLLM_GFX906_ATTN_DECODE_HIP_INNER:-1
 export VLLM_GFX906_ATTN_PREFILL_HIP_INNER="${VLLM_GFX906_ATTN_PREFILL_HIP_INNER:-1}"
 # S80/S81：split-KV(3D) prefill 门 16384 -> 4096（8k −14.7%，16k −7.2%）。
 export VLLM_GFX906_ATTN_PREFILL_3D_MIN_CTX="${VLLM_GFX906_ATTN_PREFILL_3D_MIN_CTX:-4096}"
+# S121（2026-11-24 采纳）：decode/verify 的 split-KV 分段数 16->32。
+# trace 实测 attn3d 5.02 -> 4.21 ms/步（-0.82），C=1/C=2 哨兵逐位不变。
+# 回滚 = 删掉本行（或改 0 = 回到启发式）再 restart。
+export VLLM_GFX906_ATTN_DECODE_SEGMENTS="${VLLM_GFX906_ATTN_DECODE_SEGMENTS:-32}"
+
+# S130（2026-11-27 采纳）：多行 prefill 步按行调用 int8-KV HIP inner（L2.5）。
+# S129 证明多行 prefill 步只能落 Triton split-KV(3D)，同一份因果注意力的代价
+# 是 HIP inner 的 2.2–3.6×；而 HIP 内核的门是 `num_seqs==1`。L2.5 不重建 .so：
+# 把步张量按行切片（q[token 段]、block_table[r]、seqused_k[r]、cu_seqlens[r:r+2]），
+# 逐行调用同一个内核，再对整步做一次 reduce_segments。
+# 数值/性能：与逐行单行调用逐位相同（runs/s130-row-hip-inner/spike_views.py，
+# 7 组几何含混合 prior/16-token 尾步）；单步价 1554–1630 ns/千对 vs Triton 3D
+# 3396–3608（2.2–2.4×）；生产 C=4×8k admission 34.98 -> 23.78 s（-32.0%），
+# mean-TTFT 31.41 -> 21.61 s（G2 ≤29.9 s 过门）；C=1 贪心 8 种子逐位不变。
+# 注意：新调用点的 reduce 必须用 TILE_SIZE=16（内核 kTile），用 32 会在
+# 17≤seq_len≤288 丢掉尾段；单行路径与 decode 路径零改动。
+# 回滚 = 本行改 0 再 restart（纯 python，无 .so 变更）。
+export VLLM_GFX906_ATTN_PREFILL_ROW_HIP="${VLLM_GFX906_ATTN_PREFILL_ROW_HIP:-1}"
+
 # S81：int8 KV 存储 + v_dot4 内层（有损格式，公式见 DEPLOY.md）。
 export KV_DTYPE="${KV_DTYPE:-int8_per_token_head}"
 # S106（2026-11-19 采纳）：decode int8-KV HIP 内环 TP2 放行。修 triton_unified_attention.py
