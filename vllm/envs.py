@@ -288,6 +288,16 @@ if TYPE_CHECKING:
     # keeps today's auto rule; "1" lets the gate pick cfg1 for that window.
     # Registered because it changes which tile a captured graph contains.
     VLLM_DCU_FP8_VERIFY_CFG: str = "0"
+    # S133 WP1 R1: per-shape M=16 route table (exact (16, N, K) match) in
+    # gfx906_fp8.py.  Only the short-K out_proj/o_proj TP4 shard (5120, 1536)
+    # is an adopted entry -- a stable two-round paired winner for one tiled
+    # W8A16 launch (1.41x-1.62x, one weight pass instead of the split's two).
+    # The tiled arm is a different accumulation order (rel-L2 ~1.1e-07 vs the
+    # split), so it carries its own quality sign-off.  "0" (default) keeps the
+    # S117b split route for every M=16 call; misses in the table also fall
+    # through to the split unchanged.  Registered because it changes which
+    # kernels a decode graph captures.
+    VLLM_DCU_FP8_M16_ROUTE: bool = False
     # Bypass the ``torch.ops.vllm.fp8_emu_mm*`` custom_op wrappers and call the
     # raw ``torch.ops._rocm_C`` kernel directly while eager.  The custom_op
     # exists only to give Dynamo a shape contract (S11k); under
@@ -1706,6 +1716,10 @@ environment_variables: dict[str, Callable[[], Any]] = {
     "VLLM_DCU_FP8_VERIFY_CFG": lambda: os.getenv(
         "VLLM_DCU_FP8_VERIFY_CFG", "0"
     ).strip().lower(),
+    # S133 WP1 R1 per-shape M=16 route table (see the field note).
+    "VLLM_DCU_FP8_M16_ROUTE": lambda: (
+        os.getenv("VLLM_DCU_FP8_M16_ROUTE", "False").lower() in ("true", "1")
+    ),
     # gfx906 fp8 emulation call-path shortcuts (see the annotations above).
     # Default OFF so both the compile-safe custom_op path and the unfused
     # quantizer stay the shipped behaviour; "1" opts in for A/B.

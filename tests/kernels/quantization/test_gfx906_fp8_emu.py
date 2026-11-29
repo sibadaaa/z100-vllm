@@ -1673,6 +1673,229 @@ def test_ms16_singlepass_is_bitwise_with_split(w8a16_ops, monkeypatch, n, k):
 
 
 # ---------------------------------------------------------------------------
+# S133 WP1 R1: the per-shape M=16 route table (VLLM_DCU_FP8_M16_ROUTE).
+#
+# The adopted entry is the short-K out_proj/o_proj TP4 shard (5120, 1536): a
+# stable two-round paired winner for ONE tiled W8A16 launch (one weight pass
+# instead of the split's two).  The tiled arm is a different accumulation
+# order, so the contract here is numeric agreement with the split reference
+# plus a profiler dispatch assertion (exactly one tiled kernel, no stream
+# kernel) -- a tolerance alone would let a silently-falling-back route pass.
+# ---------------------------------------------------------------------------
+
+S133_M16_ROUTED_SHAPES = [(5120, 1536)]      # out_proj/o_proj TP4 shard
+S133_M16_UNROUTED_SHAPES = [(8704, 5120)]    # gate_up shard: split wins
+
+
+def _route_dispatch_kernels(mod, a, w_q, w_s, lut):
+    torch.cuda.synchronize()
+    from torch.profiler import ProfilerActivity, profile
+    with profile(activities=[ProfilerActivity.CUDA]) as prof:
+        mod._fp8_emu_mm_block_w8a16_impl(
+            a, w_q, w_s, lut, None, torch.float32, 64, 0, BLOCK_N, BLOCK_K
+        )
+        torch.cuda.synchronize()
+    tiled, stream = 0, 0
+    for e in prof.events():
+        if "fp8_emu_gemm_block_w8a16_kernel" in e.name:
+            tiled += 1
+        if "fp8_emu_gemv_stream" in e.name:
+            stream += 1
+    return tiled, stream
+
+
+@pytest.mark.parametrize("n,k", S133_M16_ROUTED_SHAPES)
+def test_m16_route_table_single_dispatch_and_numeric(w8a16_ops, monkeypatch,
+                                                     n, k):
+    """S133 R1: routed (5120,1536) hits one tiled launch, agrees with split."""
+    from vllm.model_executor.kernels.linear.scaled_mm import (
+        gfx906_fp8 as mod,
+    )
+
+    monkeypatch.setattr(mod, "_M16_ROUTE_ENABLED", True)
+    monkeypatch.setattr(mod, "_SPLIT_ENABLED", True)
+    monkeypatch.setattr(mod, "_SPLIT_MAX_M", 16)
+    lut = w8a16_ops(torch.float8_e4m3fn)
+
+    torch.manual_seed(0)
+    a = torch.randn(16, k, device="cuda", dtype=torch.float16) * 0.5
+    w = torch.randn(n, k, device="cuda") * 0.02
+    w_q, w_s = _quantize_block(w, torch.float8_e4m3fn, rows_per_group=BLOCK_N)
+
+    ref = torch.cat(
+        [_w8a16(a[s:s + 8], w_q, w_s, lut) for s in range(0, 16, 8)], dim=0
+    )
+    routed = mod._fp8_emu_mm_block_w8a16_impl(
+        a, w_q, w_s, lut, None, torch.float32, 64, 0, BLOCK_N, BLOCK_K
+    )
+    assert routed.shape == (16, n)
+    assert _rel_err(routed, ref) < 1e-5, (
+        "routed tiled output diverged from the split reference"
+    )
+    # Not bitwise: the route must actually change the accumulation face, else
+    # it is a no-op and the paired measurement above does not apply.
+    assert not torch.equal(routed, ref)
+
+    tiled, stream = _route_dispatch_kernels(mod, a, w_q, w_s, lut)
+    assert tiled == 1 and stream == 0, (
+        f"route dispatch evidence wrong: tiled={tiled} stream={stream} "
+        "(silent fallback?)"
+    )
+
+
+@pytest.mark.parametrize("n,k", S133_M16_ROUTED_SHAPES)
+def test_m16_route_off_keeps_split_bitwise(w8a16_ops, monkeypatch, n, k):
+    """Default off: the split route must stay bit-identical to today."""
+    from vllm.model_executor.kernels.linear.scaled_mm import (
+        gfx906_fp8 as mod,
+    )
+
+    monkeypatch.setattr(mod, "_M16_ROUTE_ENABLED", False)
+    monkeypatch.setattr(mod, "_SPLIT_ENABLED", True)
+    monkeypatch.setattr(mod, "_SPLIT_MAX_M", 16)
+    lut = w8a16_ops(torch.float8_e4m3fn)
+
+    torch.manual_seed(0)
+    a = torch.randn(16, k, device="cuda", dtype=torch.float16) * 0.5
+    w = torch.randn(n, k, device="cuda") * 0.02
+    w_q, w_s = _quantize_block(w, torch.float8_e4m3fn, rows_per_group=BLOCK_N)
+
+    ref = torch.cat(
+        [_w8a16(a[s:s + 8], w_q, w_s, lut) for s in range(0, 16, 8)], dim=0
+    )
+    got = mod._fp8_emu_mm_block_w8a16_impl(
+        a, w_q, w_s, lut, None, torch.float32, 64, 0, BLOCK_N, BLOCK_K
+    )
+    assert torch.equal(got, ref), (
+        "route-off M=16 output no longer matches the split (production "
+        "behaviour changed with the knob off)"
+    )
+
+
+@pytest.mark.parametrize("n,k", S133_M16_UNROUTED_SHAPES)
+def test_m16_route_table_miss_falls_back_to_split(w8a16_ops, monkeypatch,
+                                                  n, k):
+    """Exact-match only: a table miss must keep the split route untouched."""
+    from vllm.model_executor.kernels.linear.scaled_mm import (
+        gfx906_fp8 as mod,
+    )
+
+    monkeypatch.setattr(mod, "_M16_ROUTE_ENABLED", True)
+    monkeypatch.setattr(mod, "_SPLIT_ENABLED", True)
+    monkeypatch.setattr(mod, "_SPLIT_MAX_M", 16)
+    lut = w8a16_ops(torch.float8_e4m3fn)
+
+    torch.manual_seed(0)
+    a = torch.randn(16, k, device="cuda", dtype=torch.float16) * 0.5
+    w = torch.randn(n, k, device="cuda") * 0.02
+    w_q, w_s = _quantize_block(w, torch.float8_e4m3fn, rows_per_group=BLOCK_N)
+
+    ref = torch.cat(
+        [_w8a16(a[s:s + 8], w_q, w_s, lut) for s in range(0, 16, 8)], dim=0
+    )
+    got = mod._fp8_emu_mm_block_w8a16_impl(
+        a, w_q, w_s, lut, None, torch.float32, 64, 0, BLOCK_N, BLOCK_K
+    )
+    assert torch.equal(got, ref), (
+        f"unrouted shape ({n},{k}) changed dispatch despite the exact-match "
+        "table (extrapolation?)"
+    )
+    tiled, stream = _route_dispatch_kernels(mod, a, w_q, w_s, lut)
+    assert tiled == 0 and stream == 2, (
+        f"unrouted shape dispatch changed: tiled={tiled} stream={stream}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# S133 R2: the exact M=16 slice512/depth1 single-pass arm
+# (VLLM_DCU_FP8_GEMV_MS16_S512; python gate _MS16_S512 in gfx906_fp8.py).
+# The kernel is NOT bitwise with the split (half-slice fp32 staging face), so
+# the gate is numeric agreement with the split reference plus a dispatch
+# assertion: exactly one ms16_s512 kernel and zero split stream launches
+# (BUILD-PLAN 2.3: a silent fallback is a failure).  With the production .so
+# (which predates the arm) the kernel-side gate resolves against a .so
+# without the kernel -- the one-call route then lands on the tiled GEMM,
+# which the dispatch assertion detects and skips.
+# ---------------------------------------------------------------------------
+
+
+def _s512_arm_engaged(monkeypatch):
+    """Whether the slice512 arm actually ran (probe via profiler)."""
+    from vllm.model_executor.kernels.linear.scaled_mm import (
+        gfx906_fp8 as mod,
+    )
+    monkeypatch.setenv("VLLM_DCU_FP8_GEMV_MS16_S512", "1")
+    monkeypatch.setattr(mod, "_MS16_S512", True)
+    lut = mod._device_lut(torch.float8_e4m3fn, torch.device("cuda"))
+    torch.manual_seed(0)
+    n, k = 384, 1024
+    a = torch.randn(16, k, device="cuda", dtype=torch.float16) * 0.5
+    w = torch.randn(n, k, device="cuda") * 0.02
+    w_q, w_s = _quantize_block(w, torch.float8_e4m3fn, rows_per_group=BLOCK_N)
+    torch.cuda.synchronize()
+    from torch.profiler import ProfilerActivity, profile
+    with profile(activities=[ProfilerActivity.CUDA]) as prof:
+        mod._fp8_emu_mm_block_w8a16_impl(
+            a, w_q, w_s, lut, None, torch.float32, 64, 0, BLOCK_N, BLOCK_K
+        )
+        torch.cuda.synchronize()
+    names = [e.name for e in prof.events() if "ms16_s512" in e.name]
+    return len(names) == 1, names
+
+
+@pytest.mark.parametrize("n,k", S132_MS16_SHAPES)
+def test_ms16_s512_numeric_and_dispatch(w8a16_ops, monkeypatch, n, k):
+    """S133 R2: one slice512 launch agrees with the split numerically."""
+    from vllm.model_executor.kernels.linear.scaled_mm import (
+        gfx906_fp8 as mod,
+    )
+
+    engaged, names = _s512_arm_engaged(monkeypatch)
+    if not engaged:
+        pytest.skip(
+            "slice512 arm not engaged (production .so without the kernel, or "
+            "the per-process env gate was already resolved off)"
+        )
+    lut = w8a16_ops(torch.float8_e4m3fn)
+
+    torch.manual_seed(0)
+    a = torch.randn(16, k, device="cuda", dtype=torch.float16) * 0.5
+    w = torch.randn(n, k, device="cuda") * 0.02
+    w_q, w_s = _quantize_block(w, torch.float8_e4m3fn, rows_per_group=BLOCK_N)
+
+    ref = torch.cat(
+        [_w8a16(a[s:s + 8], w_q, w_s, lut) for s in range(0, 16, 8)], dim=0
+    )
+    got = mod._fp8_emu_mm_block_w8a16_impl(
+        a, w_q, w_s, lut, None, torch.float32, 64, 0, BLOCK_N, BLOCK_K
+    )
+    assert got.shape == (16, n)
+    err = _rel_err(got, ref)
+    assert err < 1e-5, (
+        f"slice512 arm diverged from the split (max-rel={err:.3e})"
+    )
+    assert not torch.equal(got, ref), (
+        "slice512 arm is bitwise with the split -- the arm is a no-op and "
+        "the numeric gate above is vacuous"
+    )
+    torch.cuda.synchronize()
+    from torch.profiler import ProfilerActivity, profile
+    with profile(activities=[ProfilerActivity.CUDA]) as prof:
+        mod._fp8_emu_mm_block_w8a16_impl(
+            a, w_q, w_s, lut, None, torch.float32, 64, 0, BLOCK_N, BLOCK_K
+        )
+        torch.cuda.synchronize()
+    s512 = sum(1 for e in prof.events() if "ms16_s512" in e.name)
+    stream = sum(1 for e in prof.events()
+                 if "fp8_emu_gemv_stream_block" in e.name
+                 and "s512" not in e.name)
+    assert s512 == 1 and stream == 0, (
+        f"dispatch evidence wrong: s512={s512} stream={stream} (silent "
+        "fallback or double dispatch?)"
+    )
+
+
+# ---------------------------------------------------------------------------
 # S127: verify-face cfg1 routing on the (16, 32] M window.
 #
 # The gate is bitwise by contract (same block_k=128 fold window, same fp32

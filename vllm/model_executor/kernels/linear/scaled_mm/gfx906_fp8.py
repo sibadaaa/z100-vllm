@@ -106,6 +106,29 @@ _SPLIT_MAX_M = max(envs.VLLM_DCU_FP8_GEMV_SPLIT_MAX_M, 0)
 # per-row dot2 chain and scale order), so this is routing, not re-math.
 _MS16_SINGLEPASS = os.environ.get("FP8_M16_SINGLEPASS", "0").strip().lower() in (
     "1", "true", "on")
+# S133 WP1 R1: per-shape route table for the exact M=16 verify batch.  WP1
+# measured every production TP4 (N, K) with both arms in the same round twice
+# (runs/s133-fp8-m16-shape-routing/route_micro.json + route_micro_repeat.json):
+# only the short-K (5120, 1536) out_proj/o_proj shard is a stable paired winner
+# for ONE tiled W8A16 call (1.41x-1.62x, one weight pass instead of the split's
+# two); down_proj flipped between rounds and stays split per the tie rule.
+# The table is exact-match on (M, N, K): no near-shape extrapolation, no
+# service-time autotune; a miss falls through to the S117b split unchanged.
+# The tiled arm is a different accumulation order (rel-L2 ~1.1e-07 vs split,
+# dispatch evidence in dispatch_evidence.json), so it carries its own quality
+# sign-off and must not reuse the split's bitwise exemption.
+_M16_ROUTE_ENABLED = os.environ.get(
+    "VLLM_DCU_FP8_M16_ROUTE", "0").strip().lower() in ("1", "true", "on")
+_M16_ROUTE_TABLE: dict[tuple[int, int, int], str] = {
+    (16, 5120, 1536): "tiled",  # out_proj/o_proj TP4 shard (WP1 paired win)
+}
+# S133 R2: pass the exact M=16 batch through as ONE call so the kernel-side
+# VLLM_DCU_FP8_GEMV_MS16_S512 gate can pick the slice512/depth1 arm (WP2
+# re-verified the probe direction in this build; not bitwise with the split
+# -- own numeric gate + quality sign-off).  Independent of FP8_M16_SINGLEPASS
+# (S132 A1, stays 0); when both are set the kernel prefers the slice512 arm.
+_MS16_S512 = os.environ.get(
+    "VLLM_DCU_FP8_GEMV_MS16_S512", "0").strip().lower() in ("1", "true", "on")
 # GEMV threads per block: tuned value from the INT8 sdot4 project (power of two).
 _GEMV_THREADS = 64
 # Activation absmax floor passed to the fused quant+GEMM entry.  Must equal
@@ -632,6 +655,10 @@ def _fp8_emu_mm_block_w8a16_impl(
     own gate rejects it back to the tiled/stream routes if the .so predates
     the arm or the shape gate fails, so this route never changes numerics.
 
+    S133 WP1 R1: with ``VLLM_DCU_FP8_M16_ROUTE`` on, an exact
+    ``(M=16, N, K)`` hit in the measured route table takes ONE tiled launch
+    instead of the two-launch split (stable paired winner on the short-K
+    out_proj/o_proj shard only); misses keep the split route unchanged.
 
     Args:
         a: Activations, ``[M, K]`` float16, contiguous.
@@ -656,7 +683,22 @@ def _fp8_emu_mm_block_w8a16_impl(
             a, w, w_s, lut, bias, out_dtype, nthreads, 0, block_n, block_k
         )
     if (
-        _MS16_SINGLEPASS
+        _M16_ROUTE_ENABLED
+        and a.shape[0] == 16
+        and (16, w.shape[0], a.shape[1]) in _M16_ROUTE_TABLE
+        and a.is_contiguous()
+        and a.shape[1] % 8 == 0
+        and hasattr(torch.ops._rocm_C, "fp8_emu_gemm_block_w8a16")
+    ):
+        # S133 R1 routed shape: one tiled W8A16 launch (cfg 0, the kernel's
+        # auto rule -- the S127 verify gate cannot retile this shape since its
+        # N < 6144 window excludes it).  Exact (M, N, K) hit only; anything
+        # else keeps today's dispatch below.
+        return torch.ops._rocm_C.fp8_emu_gemm_block_w8a16(
+            a, w, w_s, lut, bias, out_dtype, nthreads, 0, block_n, block_k
+        )
+    if (
+        (_MS16_SINGLEPASS or _MS16_S512)
         and a.shape[0] == 16
         and a.shape[1] % 8 == 0
         and a.is_contiguous()

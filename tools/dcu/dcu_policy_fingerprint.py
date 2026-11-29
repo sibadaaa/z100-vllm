@@ -464,6 +464,18 @@ KNOBS: list[dict] = [
              "single-pass kernel (NOT bitwise; own quality sign-off required)",
     ),
     dict(
+        name="VLLM_DCU_FP8_GEMV_MS16_S512",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu",
+        post="cxx_flag",
+        note="S133 R2: exact M=16 single-pass arm with SLICE=512 (16 KiB A "
+             "window, uint2 W reads, 4-dot2 MAC chains; WP2 probe re-verified "
+             "148.3 vs 115.9 GB/s probe basis in this build).  NOT bitwise "
+             "with the split or A1 -- own numeric gate + quality sign-off.  "
+             "Python side reads the same env to pass M=16 as one call",
+    ),
+    dict(
         name="FP8_M16_SINGLEPASS",
         kind="bool",
         default=False,
@@ -471,6 +483,17 @@ KNOBS: list[dict] = [
         params={"mode": "in_set", "accept": "1,true,on"},
         note="S132 D1-A1 python route: pass the exact M=16 batch as ONE call "
              "instead of slicing into two M=8 launches; bit-identical routing",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_M16_ROUTE",
+        kind="bool",
+        default=False,
+        src="vllm/envs.py",
+        envs=True,
+        note="S133 WP1 R1: exact (16,N,K) route table -- adopted entry "
+             "out_proj/o_proj (5120,1536) takes ONE tiled W8A16 launch "
+             "(1.41x-1.62x paired win, different accumulation order, own "
+             "sign-off); misses keep the S117b split route",
     ),
     dict(
         name="VLLM_DCU_FP8_GEMV_SPLIT_MAX_M",
