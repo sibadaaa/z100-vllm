@@ -25,8 +25,17 @@ HOST="${HOST:-0.0.0.0}"          # 默认对 LAN 开放；HOST=127.0.0.1 可锁�
 PORT="${PORT:-8000}"
 MAXLEN="${MAXLEN:-262144}"
 # S24 L5：MBT 8192（生产）。4096 可省激活 workspace 但 TTFT 略差。
-MBT="${MBT:-8192}"
-UTIL="${UTIL:-0.85}"
+# S133（2026-11-29 采纳）：MBT 8192 -> 32768（整波 4x8k 一个 admission 步，
+# 消除波内 stagger）。C=4/8k：每路最低 32.55 -> 37.27（最差波）、agg 171.7
+# （>=160 门过）、TTFT 23.4s（<= S128 判负的 G2 线 29.9s——S130 提速后 MBT
+# 的 TTFT 经济性已变）；代价：64k C=1 冷 prefill TTFT 73.9 -> 82.0s（+11%，
+# 压线 81.92s）；KV 需 UTIL 0.85 -> 0.93 补偿（1,444,770 -> 1,727,767，
+# >=1.70M 门）。原始数据 runs/s133-fp8-m16-shape-routing/arms/R2M32K*.json。
+# 回滚 = 本行改回 8192 + UTIL 改回 0.85 + restart（调度侧可独立回滚）。
+MBT="${MBT:-32768}"
+# S133（2026-11-29 采纳）：UTIL 0.85 -> 0.93，补偿 MBT 32768 的激活 workspace
+# 对 KV 池的挤占（资源门 KV >=1.70M）。
+UTIL="${UTIL:-0.93}"
 # S101：TP 可配。DEVICES 缺省跟着 TP 走（TP=2 -> 0,1），避免 4 张卡都可见却只用 2 张。
 TP="${TP:-4}"
 DEVICES="${DEVICES:-$(seq -s, 0 $((TP - 1)))}"

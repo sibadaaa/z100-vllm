@@ -19,10 +19,16 @@
 #   + S117 WP1 M-split rows 几何（env VLLM_DCU_FP8_GEMV_ROWS_HI，M=5..8 用 rows=8）
 #   + S117b split 路由（env VLLM_DCU_FP8_GEMV_SPLIT，8<M<=16 拆成 ceil(M/8) 次快路）
 #   + S118 TP4 并发解锁（MAX_SEQS=8 + capture [1,2,4,8,16,32]）
-#   生产 .so：vllm/_rocm_C.abi3.so -> .s124/arms/build_p1p2（md5 fdb391a8，
-#   2026-11-28 换装；回滚 = 符号链接改回 .s117/arms/build_wp1/e527b339 + restart）
-#   回滚点：  .s115/arms/build_c_acc（2f8fbbb5）· .s113/arms/build_s113（03d549bd）
-#             · .s97/build_phsr（adba0acb）
+#   + S133 M=16 slice512 单遍内核 + MBT 32768 整波 admission + UTIL 0.93
+#     （C=4/8k step 90.3ms/agg 171.7；每路最低 37.27；64k C=1 TTFT 82.0s
+#     +11%，KV 1.728M——明细见 launch_mtp2.sh MBT/UTIL 注释与
+#     runs/s133-fp8-m16-shape-routing/RESULT.md §9）
+#   生产 .so：vllm/_rocm_C.abi3.so -> .s133/arms/build_r2（md5 27ac5fed，
+#   2026-11-29 S133 采纳：fp8 TU = S132 A1 内核 + S133 slice512 内核，均默认
+#   关/由 env 开；其余 TU 用 build_p1p2 对象链接。回滚 = 符号链接改回
+#   .s124/arms/build_p1p2/fdb391a8 + restart）
+#   回滚点：  .s124/arms/build_p1p2（fdb391a8，S132 前）· .s117/arms/build_wp1（e527b339）
+#             · .s115/arms/build_c_acc（2f8fbbb5）· .s113/arms/build_s113（03d549bd）
 #
 # 注意：systemd drop-in 仍带有同值 Environment=（full-graph/g2-ms16/drain），
 # 本文件与之处处同值，因此两种启动路径等价；有 root 后可删 drop-in。
@@ -120,6 +126,14 @@ export VLLM_DCU_FP8_GEMV_ROWS_HI="${VLLM_DCU_FP8_GEMV_ROWS_HI:-1}"
 # M=32（C=8@MS8）不适用（x0.97）——SPLIT_MAX_M=16 默认即实测边界。
 # 回滚 = 默认值改 0 再 restart（无 .so 变更）。
 export VLLM_DCU_FP8_GEMV_SPLIT="${VLLM_DCU_FP8_GEMV_SPLIT:-1}"
+# S133（2026-11-29 采纳）：M=16 verify 批走 slice512/depth1 单遍内核
+# （python 门同读本 env；内核门同名）。服务 C=4/8k step 114.7 -> 90.3 ms
+# （-21.4%）、agg 164.6（+28.6%）；非逐位（rel-L2 ~1.1e-07 vs split，
+# C=1/C=2 贪心哨兵逐位不变、C=4 独立签收）。生产 .so 同步换
+# .s133/arms/build_r2（27ac5fed）。原始数据 runs/s133-fp8-m16-shape-routing/。
+# 回滚 = 默认值改 0 + .so 符号链接改回 .s124/arms/build_p1p2（fdb391a8）
+# + restart（两步可独立）。
+export VLLM_DCU_FP8_GEMV_MS16_S512="${VLLM_DCU_FP8_GEMV_MS16_S512:-1}"
 # S127（2026-11-26 采纳，签收记录见 .s127/README.md）：verify 面 (16,32] × N>=6144
 # 的 tiled W8A16 从 auto 的 cfg2（BK64，220 VGPR = 每 CU 驻 1 CTA）改 cfg1
 # （BK32，124 VGPR = 驻 2）。TP4 gate_up 8704:5120（verify M=32，正是生产批）
