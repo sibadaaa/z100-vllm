@@ -1583,6 +1583,96 @@ def test_block_w8a16_split_route_is_bitwise(w8a16_ops, monkeypatch, m):
 
 
 # ---------------------------------------------------------------------------
+# S132 D1-A1: the exact M=16 single-pass arm.  The contract is bitwise (the
+# kernel feeds each 8-row group through the same dot2 chain and scale fold as
+# the two-launch split, one W pass instead of two), so the gate is torch.equal
+# against the manual two-M=8 reference.  The route only engages when BOTH the
+# python switch (_MS16_SINGLEPASS) and the kernel-side env
+# (VLLM_DCU_FP8_GEMV_MS16, read once per process) are on; when the loaded .so
+# predates the arm or the env is off, the one-call route silently serves the
+# tiled GEMM (different accumulation order), which this test detects and skips
+# rather than passing vacuously.
+# ---------------------------------------------------------------------------
+
+S132_MS16_SHAPES = [
+    (8704, 5120),  # TP4 production gate_up shard
+    (5120, 4352),  # down_proj shard
+    (5120, 1536),  # out_proj/o_proj shard
+]
+
+
+def _ms16_arm_engaged(mod, lut):
+    """Whether the single-pass arm actually ran (probe via profiler)."""
+    torch.manual_seed(0)
+    n, k = 384, 1024
+    a = torch.randn(16, k, device="cuda", dtype=torch.float16) * 0.5
+    w = torch.randn(n, k, device="cuda") * 0.02
+    w_q, w_s = _quantize_block(w, torch.float8_e4m3fn, rows_per_group=BLOCK_N)
+    torch.cuda.synchronize()
+    from torch.profiler import ProfilerActivity, profile
+    with profile(activities=[ProfilerActivity.CUDA]) as prof:
+        mod._fp8_emu_mm_block_w8a16_impl(
+            a, w_q, w_s, lut, None, torch.float32, 64, 0, BLOCK_N, BLOCK_K
+        )
+        torch.cuda.synchronize()
+    names = [e.name for e in prof.events() if "ms16" in e.name.lower()]
+    return len(names) == 1, names
+
+
+@pytest.mark.parametrize("n,k", S132_MS16_SHAPES)
+def test_ms16_singlepass_is_bitwise_with_split(w8a16_ops, monkeypatch, n, k):
+    """S132 A1: one M=16 launch must equal the two-M=8 split, bitwise."""
+    from vllm.model_executor.kernels.linear.scaled_mm import (
+        gfx906_fp8 as mod,
+    )
+
+    monkeypatch.setenv("VLLM_DCU_FP8_GEMV_MS16", "1")
+    monkeypatch.setattr(mod, "_MS16_SINGLEPASS", True)
+    lut = w8a16_ops(torch.float8_e4m3fn)
+
+    torch.manual_seed(0)
+    a = torch.randn(16, k, device="cuda", dtype=torch.float16) * 0.5
+    w = torch.randn(n, k, device="cuda") * 0.02
+    w_q, w_s = _quantize_block(w, torch.float8_e4m3fn, rows_per_group=BLOCK_N)
+
+    def manual():
+        return torch.cat(
+            [_w8a16(a[s:s + 8], w_q, w_s, lut) for s in range(0, 16, 8)],
+            dim=0,
+        )
+
+    def route():
+        return mod._fp8_emu_mm_block_w8a16_impl(
+            a, w_q, w_s, lut, None, torch.float32, 64, 0, BLOCK_N, BLOCK_K
+        )
+
+    engaged, names = _ms16_arm_engaged(mod, lut)
+    if not engaged:
+        pytest.skip(
+            "MS16 single-pass arm not engaged (production .so without the "
+            "kernel, or the per-process env gate was already resolved off)"
+        )
+
+    one = route()
+    ref = manual()
+    assert torch.equal(one, ref), (
+        "S132 MS16 single-pass diverged from the two-launch split "
+        f"(max|d|={(one - ref).abs().max().item():.3e})"
+    )
+    assert one.shape == (16, n)
+
+    # Route-switch control: with the python switch off and the shipped split
+    # on, the route must reproduce the split bitwise (unchanged production
+    # behaviour) -- catches a route that ignores the switch.
+    monkeypatch.setattr(mod, "_MS16_SINGLEPASS", False)
+    monkeypatch.setattr(mod, "_SPLIT_ENABLED", True)
+    monkeypatch.setattr(mod, "_SPLIT_MAX_M", 16)
+    assert torch.equal(route(), ref), (
+        "split route changed while _MS16_SINGLEPASS is off"
+    )
+
+
+# ---------------------------------------------------------------------------
 # S127: verify-face cfg1 routing on the (16, 32] M window.
 #
 # The gate is bitwise by contract (same block_k=128 fold window, same fp32

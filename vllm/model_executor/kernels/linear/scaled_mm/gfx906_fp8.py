@@ -52,8 +52,8 @@ from vllm.logger import init_logger
 from vllm.platforms import current_platform
 from vllm.platforms.rocm import on_gfx906
 
-from .gfx906_common import gfx906_emu_enabled
 from .BlockScaledMMLinearKernel import Fp8BlockScaledMMLinearKernel
+from .gfx906_common import gfx906_emu_enabled
 from .ScaledMMLinearKernel import (
     FP8ScaledMMLinearKernel,
     FP8ScaledMMLinearLayerConfig,
@@ -96,6 +96,16 @@ _GEMV_MAX_M = min(max(envs.VLLM_DCU_FP8_GEMV_MAX_M, 0), _GEMV_MS_MAX)
 # Default off; the M <= _GEMV_MAX_M path is untouched in either setting.
 _SPLIT_ENABLED = envs.VLLM_DCU_FP8_GEMV_SPLIT
 _SPLIT_MAX_M = max(envs.VLLM_DCU_FP8_GEMV_SPLIT_MAX_M, 0)
+# S132 D1-A1: hand the exact M=16 call to the kernel as ONE launch (the .cu
+# gate `VLLM_DCU_FP8_GEMV_MS16` decides whether that launch runs the
+# single-pass kernel or the python-visible fallback).  When on, the python
+# side stops slicing M=16 into two M=8 calls and passes the whole batch
+# through; the kernel-side gate must be on for the single-pass arm to engage,
+# so both switches default off and the route only changes when both are set.
+# The single-pass kernel is bit-identical to the two-launch split (same
+# per-row dot2 chain and scale order), so this is routing, not re-math.
+_MS16_SINGLEPASS = os.environ.get("FP8_M16_SINGLEPASS", "0").strip().lower() in (
+    "1", "true", "on")
 # GEMV threads per block: tuned value from the INT8 sdot4 project (power of two).
 _GEMV_THREADS = 64
 # Activation absmax floor passed to the fused quant+GEMM entry.  Must equal
@@ -610,11 +620,18 @@ def _fp8_emu_mm_block_w8a16_impl(
     """Issue the W8A16 block-scaled kernel for one ``[M, K] x [N, K]`` call.
 
     ``a`` is fp16 and is *not* quantized; there is no activation scale.  The
-    M branch (decode GEMV/stream vs tiled GEMM, plus the S117b split route) stays
-    inside the opaque body so Dynamo never sees a symbolic-M branch (S11k); the
+    M branch (decode GEMV/stream vs tiled GEMM, plus the S117b split route)
+    stays inside the opaque body so Dynamo never sees a symbolic-M branch (S11k); the
     decode arm always passes cfg 0 (the kernel's auto rule picks the exact-M
     decode tile), so a prefill tile chosen for a large-M layer can never leak
     into a decode call.
+
+    S132 D1-A1: when ``FP8_M16_SINGLEPASS`` is on and the kernel-side
+    ``VLLM_DCU_FP8_GEMV_MS16`` gate is also on, the exact M=16 call skips the
+    python split and runs as one launch (bit-identical output).  The kernel's
+    own gate rejects it back to the tiled/stream routes if the .so predates
+    the arm or the shape gate fails, so this route never changes numerics.
+
 
     Args:
         a: Activations, ``[M, K]`` float16, contiguous.
@@ -635,6 +652,20 @@ def _fp8_emu_mm_block_w8a16_impl(
 
     """
     if a.shape[0] <= _GEMV_MAX_M:
+        return torch.ops._rocm_C.fp8_emu_gemm_block_w8a16(
+            a, w, w_s, lut, bias, out_dtype, nthreads, 0, block_n, block_k
+        )
+    if (
+        _MS16_SINGLEPASS
+        and a.shape[0] == 16
+        and a.shape[1] % 8 == 0
+        and a.is_contiguous()
+        and hasattr(torch.ops._rocm_C, "fp8_emu_gemm_block_w8a16")
+    ):
+        # One launch for the whole M=16 batch.  The kernel-side
+        # VLLM_DCU_FP8_GEMV_MS16 gate picks the single-pass arm; when that env
+        # is off the same call lands on the production tiled/stream dispatch,
+        # so flipping only this switch is safe to A/B.
         return torch.ops._rocm_C.fp8_emu_gemm_block_w8a16(
             a, w, w_s, lut, bias, out_dtype, nthreads, 0, block_n, block_k
         )

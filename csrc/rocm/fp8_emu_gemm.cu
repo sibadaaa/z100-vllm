@@ -2406,6 +2406,278 @@ __global__ void fp8_emu_gemv_wholea_ms_kernel(
   }
 }
 
+// ---------------------------------------------------------------------------
+// S132 D1-A1: exact M=16 single-pass W8A16 stream kernel (two 8-row groups
+// reuse one W chunk read and one LUT widen).
+//
+// The production M=16 verify batch is served by the split route (two M=8
+// `fp8_emu_gemv_stream_block_kernel` launches), which reads the whole weight
+// twice per launch pair.  This kernel keeps ONE geometry (same rows/nt rule,
+// same kStreamSlice walk, same per-chunk MAC) and gives each 8-row group its
+// own accumulator set: a widened W chunk feeds group 0 (rows 0..7) and group 1
+// (rows 8..15) before the next chunk load.  Per group this is exactly the
+// M=8 kernel's operation sequence on the same A slice -- the acc chains,
+// scale folding and lane mapping are unchanged -- so the [16, N] output is
+// bit-identical to the two-launch split (A1 contract, torch.equal gate).
+//
+// LDS budget: the A window is 16 rows x kSlice fp16 (32 KiB) + one folded
+// [nkb] scale row (the M=8 kernel's layout: rows divides block_n, so every
+// block row shares the same w_s row, and the per-group scale multiply reads
+// the same sscale[kbc] the split's two launches each read) -- the ms16_shape_ok
+// gate below rejects shapes over the stream limit.
+//
+// Gate: VLLM_DCU_FP8_GEMV_MS16 (default 0 = production split dispatch).
+// Only the exact runtime M == 16 takes this arm (the caller guarantees it);
+// every other M keeps the split/tiled routes untouched.
+// ---------------------------------------------------------------------------
+constexpr int kMs16Groups = 2;  // two 8-row groups share one W pass
+constexpr int kMs16Rows = 16;   // total activation rows (2 groups x 8)
+
+template <int RW, typename T>
+__global__ void fp8_emu_gemv_stream_ms16_kernel(
+    const uint8_t* __restrict__ a,      // [16, K] fp16 (W8A16 route)
+    const uint8_t* __restrict__ w,      // [N, K], row stride w_stride
+    const float* __restrict__ w_s,      // [cdiv(N, block_n), nkb]
+    const __half* __restrict__ lut,     // [256]
+    const T* __restrict__ bias,         // [N] | null
+    T* __restrict__ out,                // [16, N]
+    const int N, const int K, const int64_t w_stride,
+    const int rows, const int nkb, const int block_n, const int cpb,
+    const int ch4) {
+  constexpr int MS = 8;  // rows per group; the two groups reuse MS logic
+  extern __shared__ __align__(16) uint32_t dyn[];
+  // [16][kSlice] fp16 A slices, then the [nkb] folded scale row (layout and
+  // indexing identical to the M=8 kernel's sscale).
+  __half* sA = reinterpret_cast<__half*>(dyn);
+  float* sscale =
+      reinterpret_cast<float*>(sA + (int64_t)kMs16Rows * kStreamSlice);
+  __shared__ __half sl[256];
+
+  constexpr int kSlice = kStreamSlice;   // CPL=1 for this arm
+  constexpr int kSliceChunks = kSlice / kStreamChunk;
+  constexpr int kPf = 2;                 // production pipeline depth
+  static_assert(kSliceChunks == 64,
+                "one W uint4 per lane per (row, slice): the traversal order "
+                "below relies on it");
+
+  const int t = threadIdx.x;
+  const int nt = blockDim.x;
+  const int lane = t & 63;
+  const int warp = t >> 6;
+  const int nwarp = nt >> 6;
+
+  fp8_lut_stage(sl, lut, nt);
+  __syncthreads();  // orders the LUT store; per-slice staging re-syncs below
+
+  const int n0 = blockIdx.x * rows;
+  const uint4* __restrict__ av = reinterpret_cast<const uint4*>(a);
+  const uint4* __restrict__ wv = reinterpret_cast<const uint4*>(w);
+
+  // One accumulator bank per (row slot, activation row): RW W rows in
+  // flight, 16 activation rows, per group -- exactly acc[RW][MS] twice.
+  float acc[kMs16Groups][RW][MS];
+#pragma unroll
+  for (int g = 0; g < kMs16Groups; ++g)
+#pragma unroll
+    for (int rr = 0; rr < RW; ++rr)
+#pragma unroll
+      for (int m = 0; m < MS; ++m) acc[g][rr][m] = 0.0f;
+
+  // W chunk pipeline (production pf[2], CPL=1).
+  uint4 pf[kPf][RW];
+#pragma unroll
+  for (int pre = 0; pre < kPf; ++pre) {
+    const int sp = pre * kSlice;
+#pragma unroll
+    for (int rr = 0; rr < RW; ++rr) {
+      const int row = n0 + warp + rr * nwarp;
+      uint4 v = make_uint4(0u, 0u, 0u, 0u);
+      if (row < N && sp + lane * kStreamChunk < K) {
+        v = wv[(((int64_t)row * w_stride) >> 4) + (sp >> 4) + lane];
+      }
+      pf[pre][rr] = v;
+    }
+  }
+
+  // One slice body: consume pf[B] (slice S0's chunks), refill pf[B] with
+  // slice REFILL.  The widened chunk feeds group 0 then group 1; each
+  // group's inner loop is byte-for-byte the M=8 kernel's MAC body (same
+  // per-row A slice, same dot2 chain, same scale index), so the output is
+  // the two-launch split's result with one launch.
+#define VLLM_FP8_MS16_SLICE(S0, B, REFILL, FULL)                             \
+  do {                                                                       \
+    const int s0_ = (S0);                                                    \
+    const int sl_el_ = min(kSlice, K - s0_);                                 \
+    const int totc_ = sl_el_ >> 4;                                           \
+    const int s2_ = (REFILL);                                                \
+    /* Per-slice A staging: 16 rows x kSliceV8 uint4, one barrier.  The */   \
+    /* M=8 kernel runs this loop per launch; here it runs once for both */  \
+    /* groups' 8 rows.  Layout [16][kSliceV8] uint4 == [16][kSlice] fp16. */ \
+    {                                                                        \
+      constexpr int ksv = kSlice >> 3;           /* fp16 uint4 per row */    \
+      const int full_ = sl_el_ >> 3;                                         \
+      uint4* __restrict__ sv = reinterpret_cast<uint4*>(sA);                 \
+      for (int i = t; i < kMs16Rows * ksv; i += nt) {                        \
+        const int m = i / ksv;                                               \
+        const int v = i - m * ksv;                                           \
+        uint4 val = make_uint4(0u, 0u, 0u, 0u);                              \
+        if (v < full_) val = av[m * (K >> 3) + (s0_ >> 3) + v];              \
+        sv[m * ksv + v] = val;                                               \
+      }                                                                      \
+      const int nb = (int)(((int64_t)n0) / block_n);                         \
+      const float* __restrict__ wsr = w_s + (int64_t)nb * nkb;               \
+      for (int kb = t; kb < nkb; kb += nt) sscale[kb] = wsr[kb];             \
+    }                                                                        \
+    __syncthreads();                                                         \
+    _Pragma("unroll")                                                        \
+    for (int rr = 0; rr < RW; ++rr) {                                        \
+      const int row = n0 + warp + rr * nwarp;                                \
+      const uint4 vvc = pf[B][rr];                                           \
+      {                                                                      \
+        uint4 vn = make_uint4(0u, 0u, 0u, 0u);                               \
+        if (s2_ < K && row < N && s2_ + lane * kStreamChunk < K) {           \
+          vn = wv[(((int64_t)row * w_stride) >> 4) + (s2_ >> 4) + lane];     \
+        }                                                                    \
+        pf[B][rr] = vn;                                                      \
+      }                                                                      \
+      if (row < N) {                                                         \
+        if (!(FULL) && lane >= min(64, totc_)) continue;                     \
+        uint32_t p[8];                                                       \
+        VLLM_GEMV_LUT_WIDEN(sl, vvc, p);                                     \
+        const int kbc = gemv_scale_block_idx((s0_ >> 4) + lane, cpb, -1);    \
+        uint4 xa, xb;                                                        \
+        _Pragma("unroll")                                                    \
+        for (int g = 0; g < kMs16Groups; ++g) {                              \
+          _Pragma("unroll")                                                  \
+          for (int m = 0; m < MS; ++m) {                                     \
+            const uint4* __restrict__ ap =                                   \
+                reinterpret_cast<const uint4*>(                              \
+                    sA + (((int64_t)g * MS + m) * kSlice) +                  \
+                    lane * kStreamChunk);                                    \
+            VLLM_GEMV_A_READ(ap, vvc, xa, xb);                               \
+            float lc;                                                        \
+            if (ch4) {                                                       \
+              VLLM_GEMV_MAC_CH(p, xa, xb, lc, false, 4);                     \
+            } else {                                                         \
+              VLLM_GEMV_MAC(p, xa, xb, lc, false);                           \
+            }                                                                \
+            acc[g][rr][m] += lc * sscale[kbc];                               \
+          }                                                                  \
+        }                                                                    \
+      }                                                                      \
+    }                                                                        \
+    __syncthreads();  /* sA is reused by the next slice's staging */         \
+  } while (0)
+
+  int s0 = 0;
+  for (; s0 + kPf * kSlice <= K; s0 += kPf * kSlice) {
+    VLLM_FP8_MS16_SLICE(s0, 0, s0 + kPf * kSlice, true);
+    VLLM_FP8_MS16_SLICE(s0 + kSlice, 1, s0 + (kPf + 1) * kSlice, true);
+  }
+  if (s0 < K) {
+    VLLM_FP8_MS16_SLICE(s0, 0, s0 + kPf * kSlice, false);
+    s0 += kSlice;
+    if (s0 < K) VLLM_FP8_MS16_SLICE(s0, 1, s0 + kPf * kSlice, false);
+  }
+#undef VLLM_FP8_MS16_SLICE
+
+  // Cross-lane reduction; lane 0 owns the row, group g writes rows 8g..8g+7.
+#pragma unroll
+  for (int g = 0; g < kMs16Groups; ++g) {
+#pragma unroll
+    for (int rr = 0; rr < RW; ++rr) {
+      const int row = n0 + warp + rr * nwarp;
+      if (row >= N) continue;
+#pragma unroll
+      for (int m = 0; m < MS; ++m) {
+        float v = acc[g][rr][m];
+#pragma unroll
+        for (int off = 32; off > 0; off >>= 1) v += __shfl_down(v, off);
+        if (lane == 0) {
+          T o = static_cast<T>(v);
+          if (bias != nullptr) o += static_cast<T>(bias[row]);
+          out[(int64_t)(g * MS + m) * N + row] = o;
+        }
+      }
+    }
+  }
+}
+
+// S132 D1-A1 gate: exact M=16 single-pass W8A16 arm.  Default 0 = the
+// production split dispatch; flipping the env only changes which arm the
+// M == 16 call takes (the A1 contract keeps both bit-identical).
+int ms16_singlepass_enabled() {
+  static const bool on = []() {
+    const char* e = std::getenv("VLLM_DCU_FP8_GEMV_MS16");
+    return e != nullptr && std::atoi(e) != 0;
+  }();
+  return on;
+}
+
+// S132 D1-A2: CH=4 MAC inside the MS16 single-pass kernel.  The A1 PMC
+// attribution (runs/s132-fp8-m16-longctx, 2026-11-28) shows the single pass
+// is latency-bound, not traffic-bound: MemUnitBusy 15% (m8 arm 22%), so the
+// doubled per-chunk dot2 chain, not the W read, is the wall.  CH=4 splits the
+// 8-deep chain into 4 independent 2-deep chains (S103 WP-C trick, 4 extra
+// VGPRs).  NOT bit-identical to A1 (different accumulation order): the A2
+// arm carries its own acceptance/greedy/quality sign-off and never reuses
+// A1's bitwise conclusion.
+int ms16_ch4_enabled() {
+  static const bool on = []() {
+    const char* e = std::getenv("VLLM_DCU_FP8_GEMV_MS16_CH4");
+    return e != nullptr && std::atoi(e) != 0;
+  }();
+  return on;
+}
+
+// Shape gate for the MS16 arm: same slice geometry as the M=8 streaming
+// kernel, but 16 A slices + one folded [nkb] scale row in LDS.
+bool ms16_shape_ok(int K, int nkb) {
+  if ((K % 8) != 0) return false;
+  const size_t smem =
+      (size_t)kMs16Rows * kStreamSlice * sizeof(__half) +
+      (size_t)nkb * sizeof(float);
+  return smem <= stream_smem_limit();
+}
+
+template <int RW, typename T>
+void launch_gemv_stream_ms16(int N, int K, int64_t w_stride, int rows, int nt,
+                             int nkb, int block_n, int cpb, const uint8_t* A,
+                             const uint8_t* W, const float* w_s,
+                             const __half* lut, const T* bias, T* C,
+                             hipStream_t stream) {
+  const size_t smem =
+      (size_t)kMs16Rows * kStreamSlice * sizeof(__half) +
+      (size_t)nkb * sizeof(float);
+  dim3 grid((N + rows - 1) / rows);
+  dim3 block(nt);
+  fp8_emu_gemv_stream_ms16_kernel<RW, T>
+      <<<grid, block, smem, stream>>>(A, W, w_s, lut, bias, C, N, K,
+                                      w_stride, rows, nkb, block_n, cpb,
+                                      ms16_ch4_enabled() ? 1 : 0);
+}
+
+template <typename T>
+void dispatch_gemv_stream_ms16(int N, int K, int64_t w_stride, int rows,
+                               int nt, int nkb, int block_n, int cpb,
+                               const uint8_t* A, const uint8_t* W,
+                               const float* w_s, const __half* lut,
+                               const T* bias, T* C, hipStream_t stream) {
+  const int rw = gemv_rw(rows, nt);
+  if (rw == 1)
+    launch_gemv_stream_ms16<1, T>(N, K, w_stride, rows, nt, nkb, block_n, cpb,
+                                  A, W, w_s, lut, bias, C, stream);
+  else if (rw == 2)
+    launch_gemv_stream_ms16<2, T>(N, K, w_stride, rows, nt, nkb, block_n, cpb,
+                                  A, W, w_s, lut, bias, C, stream);
+  else if (rw <= 4)
+    launch_gemv_stream_ms16<4, T>(N, K, w_stride, rows, nt, nkb, block_n, cpb,
+                                  A, W, w_s, lut, bias, C, stream);
+  else
+    launch_gemv_stream_ms16<8, T>(N, K, w_stride, rows, nt, nkb, block_n, cpb,
+                                  A, W, w_s, lut, bias, C, stream);
+}
+
 // S104 WP-B gate: whole-A M-flat arm.  Off by default; the shape gate is the
 // design's LDS budget (`M*K*2 + nkb*4 <= 56 KiB`), and M is clamped to the
 // instantiated set {2,4,8} (M=3 runs the MS=4 kernel, M=5..7 the MS=8 one).
@@ -3117,7 +3389,11 @@ int gemv_rows_hi_enabled() {
 int stream_block_select(int M, int N, int K, int64_t w_stride, int nkb,
                         int block_n, int block_k, int want, int& rows,
                         int& nt) {
-  if (want == 0 || M < 1 || M > kMsMax) return 0;
+  // S132 D1-A1: the M=16 single-pass arm rides the same streaming selector.
+  // Without this exception the M gate below would reject M=16 and the host
+  // entry would fall to the tiled GEMM -- a different accumulation order.
+  const bool ms16_select = (M == 16 && ms16_singlepass_enabled());
+  if (want == 0 || M < 1 || (M > kMsMax && !ms16_select)) return 0;
   // S23 / O4: the M gate (see stream_max_m).  0 = no limit = today's dispatch.
   const int stream_m_lim = stream_max_m();
   if (stream_m_lim != 0 && M >= stream_m_lim) return 0;
@@ -4906,6 +5182,17 @@ void run_block_w8a16(const torch::Tensor& a, const torch::Tensor& w,
                                  s_nt)
            : 0;
   bool use_stream = (s_mode != 0);
+  // S132 D1-A1: the promised M=16 single-pass arm must never degrade
+  // silently (a tiled-GEMM fallback would change the accumulation order and
+  // break the A1 bitwise contract).  Fail loudly instead.
+  if (M == 16 && ms16_singlepass_enabled()) {
+    TORCH_CHECK(ms16_shape_ok(K, nkb),
+                "fp8_emu_block_w8a16: MS16 single-pass requested but the "
+                "shape gate rejected K=", K, " nkb=", nkb);
+    TORCH_CHECK(reinterpret_cast<uintptr_t>(a.data_ptr()) % 16 == 0,
+                "fp8_emu_block_w8a16: MS16 single-pass needs a 16-byte "
+                "aligned `a` (the streaming kernels read it as uint4)");
+  }
   // The streaming kernels copy A as flat uint4 (16 B), one step beyond the
   // 4-byte guarantee checked above.  An activation that only meets the dword
   // alignment still runs -- on the non-streaming GEMV, whose staging reads
@@ -4925,7 +5212,13 @@ void run_block_w8a16(const torch::Tensor& a, const torch::Tensor& w,
   do {                                                                       \
     if (gemv && !gemv_use_gemm) {                                            \
       if (use_stream) {                                                      \
-        if (M >= 2 && wholea_ms_enabled() &&                                 \
+        if (M == 16 && ms16_singlepass_enabled() && ms16_shape_ok(K, nkb)) { \
+          dispatch_gemv_stream_ms16<T>(                                      \
+              N, K, w_stride, s_rows, s_nt, nkb, (int)block_n,               \
+              (int)(block_k / kStreamChunk), A, W, w_s_p, lut_p,             \
+              reinterpret_cast<const AT*>(bias_ptr),                         \
+              reinterpret_cast<AT*>(out.data_ptr()), stream);                \
+        } else if (M >= 2 && wholea_ms_enabled() &&                          \
             wholea_ms_shape_ok(M, K, nkb)) {                                 \
           dispatch_gemv_wholea_ms<T>(                                        \
               M, N, K, w_stride, s_rows, s_nt, nkb, (int)block_n,            \
@@ -6233,9 +6526,13 @@ torch::Tensor fp8_emu_gemm_block_w8a16(torch::Tensor a, torch::Tensor w,
 
   const c10::cuda::CUDAGuard guard(a.device());
   auto out = at::empty({M, w.size(0)}, a.options().dtype(out_dtype));
+  // S132 D1-A1: the exact M=16 single-pass arm rides the streaming dispatch,
+  // so the gemv branch must accept M=16 when its gate is on (the default M<=8
+  // clamp would send the one-launch call to the tiled GEMM).
   run_block_w8a16(a, w, w_s, lut, bias, out,
-                  /*gemv=*/M <= w8a16_gemv_max_m(), (int)nthreads, (int)cfg,
-                  block_n, block_k);
+                  /*gemv=*/M <= w8a16_gemv_max_m() ||
+                      (M == 16 && ms16_singlepass_enabled()),
+                  (int)nthreads, (int)cfg, block_n, block_k);
   return out;
 }
 

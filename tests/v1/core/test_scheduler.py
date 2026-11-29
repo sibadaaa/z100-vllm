@@ -847,6 +847,137 @@ def _setup_remote_kv_resume(num_prompt_tokens: int, matched_tokens: int):
     return scheduler
 
 
+# ---------------------------------------------------------------------------
+# S132 D2: mixed-step prefill token budget.  When the knob is on AND a running
+# request is decoding, the TOTAL prefill tokens scheduled in one step (running
+# chunk continuations + new admissions combined) is capped; decode rows are
+# never crowded out; without an active decode the knob is inert.
+#
+# The model is a locally available config (facebook/opt-125m is not cached on
+# this host and the fetch hangs offline); any dense full-attention config
+# works for these scheduling-only assertions.
+# ---------------------------------------------------------------------------
+
+S132_D2_MODEL = "/mnt/game/models/Qwen3-0.6B"
+S132_D2_MAX_LEN = 32768
+
+
+def _mixed_step_setup(mixed_prefill_token_budget: int):
+    """One decoding request + a long waiting prefill, mixed budget armed."""
+    scheduler = create_scheduler(
+        model=S132_D2_MODEL,
+        max_num_batched_tokens=8192,
+        max_model_len=S132_D2_MAX_LEN,
+        mixed_prefill_token_budget=mixed_prefill_token_budget,
+    )
+    scheduler.add_request(
+        create_requests(num_requests=1, num_tokens=8, max_tokens=100,
+                        req_ids=["dec0"])[0]
+    )
+    output = scheduler.schedule()
+    assert "dec0" in output.num_scheduled_tokens
+    _decode_one(scheduler, output, ["dec0"])
+    assert len(scheduler.running) == 1
+    return scheduler
+
+
+@pytest.mark.parametrize("budget", [0, 1632])
+def test_mixed_prefill_budget_default_off_matches_old_path(budget: int):
+    """knob=0 must keep the old behaviour exactly (full 8192-token chunk).
+
+    knob>0 with an active decode caps the chunk at the budget -- this pair
+    pins both sides of the switch in one table.
+    """
+    scheduler = _mixed_step_setup(budget)
+    scheduler.add_request(
+        create_requests(num_requests=1, num_tokens=16384, max_tokens=4,
+                        req_ids=["pre0"])[0]
+    )
+    output = scheduler.schedule()
+    scheduled = output.num_scheduled_tokens
+    # The decode request is never crowded out: its rows ride the same step.
+    assert "dec0" in scheduled
+    if budget == 0:
+        # Old path: one shared budget, decode rows consume part of it first.
+        assert scheduled["pre0"] + scheduled["dec0"] == 8192
+        assert scheduled["pre0"] >= 8192 - 8  # no mixed cap engaged
+    else:
+        assert scheduled["pre0"] == budget
+
+
+def test_mixed_prefill_budget_never_crowds_out_decode():
+    """Decode rows schedule alongside the capped prefill in the same step."""
+    scheduler = _mixed_step_setup(1632)
+    scheduler.add_request(
+        create_requests(num_requests=1, num_tokens=16384, max_tokens=4,
+                        req_ids=["pre0"])[0]
+    )
+    output = scheduler.schedule()
+    assert output.num_scheduled_tokens["dec0"] >= 1
+    assert output.num_scheduled_tokens["pre0"] == 1632
+
+
+def test_mixed_prefill_budget_caps_sum_across_admissions():
+    """Two fresh admissions share one quota: once exhausted, the second stays
+    waiting (FCFS), so the step's prefill sum never exceeds the budget."""
+    scheduler = _mixed_step_setup(1632)
+    r1, r2 = create_requests(num_requests=2, num_tokens=16384, max_tokens=4,
+                             req_ids=["pre0", "pre1"])
+    scheduler.add_request(r1)
+    scheduler.add_request(r2)
+    output = scheduler.schedule()
+    scheduled = output.num_scheduled_tokens
+    prefill_sum = sum(v for k, v in scheduled.items() if k != "dec0")
+    assert prefill_sum <= 1632
+    assert scheduled.get("pre0") == 1632  # head-of-line FCFS admission
+    assert "pre1" not in scheduled  # quota exhausted -> stays waiting
+    assert r2.status == RequestStatus.WAITING
+
+
+def test_mixed_prefill_budget_charges_running_continuations():
+    """A running chunk continuation and a new admission share the quota:
+    the continuation draws first, the admission gets only the remainder."""
+    scheduler = _mixed_step_setup(4096)
+    r1 = create_requests(num_requests=1, num_tokens=16384, max_tokens=4,
+                         req_ids=["pre0"])[0]
+    scheduler.add_request(r1)
+    output = scheduler.schedule()
+    assert output.num_scheduled_tokens["pre0"] == 4096
+    _decode_one(scheduler, output, ["pre0", "dec0"])
+    # pre0 is now a running prefill chunk; dec0 keeps decoding.  The next
+    # step's quota is shared: the continuation draws first (same FCFS order
+    # as self.running), so a fresh admission only sees the remainder.
+    scheduler.add_request(
+        create_requests(num_requests=1, num_tokens=16384, max_tokens=4,
+                        req_ids=["pre1"])[0]
+    )
+    output2 = scheduler.schedule()
+    scheduled = output2.num_scheduled_tokens
+    prefill_sum = sum(v for k, v in scheduled.items()
+                      if k.startswith("pre"))
+    assert prefill_sum <= 4096
+    assert scheduled["pre0"] == 4096
+    assert "pre1" not in scheduled
+
+
+def test_mixed_prefill_budget_inert_without_decode():
+    """No decoding request in RUNNING -> the knob must not engage at all
+    (pure prefill / C=1 keeps the full per-step budget)."""
+    scheduler = create_scheduler(
+        model=S132_D2_MODEL,
+        max_num_batched_tokens=8192,
+        max_model_len=S132_D2_MAX_LEN,
+        mixed_prefill_token_budget=1632,
+    )
+    (r,) = create_requests(num_requests=1, num_tokens=16384, max_tokens=4,
+                           req_ids=["only"])
+    scheduler.add_request(r)
+    output = scheduler.schedule()
+    # No decode in RUNNING -> the knob is inert: the full budget goes to the
+    # single prefill (no decode rows to reserve, hence 8192, not 8191).
+    assert output.num_scheduled_tokens["only"] == 8192
+
+
 def test_throttle_prefills_excludes_fully_transferred_remote_kv():
     """A remote-KV resume whose whole prompt was transferred (no local prefill
     left, e.g. the decode side of P/D disaggregation) must NOT be throttled by

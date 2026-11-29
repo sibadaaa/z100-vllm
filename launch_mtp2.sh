@@ -148,6 +148,12 @@ APIKEY_ARG=()
 ITER_ARGS=()
 [ "${ITER_DETAILS}" = "1" ] && ITER_ARGS=(--enable-logging-iteration-details)
 
+# S132 D2（默认关）：混合步 prefill 聚合预算 --mixed-prefill-token-budget B。
+# 有活跃 decode 时，一步内 prefill（running 续传 + 新 admission）总量封顶 B，
+# decode/MTP 行不受限。A/B： MIXED_PREFILL_BUDGET=1632 bash serve_deploy.sh。
+MIXED_ARGS=()
+[ -n "${MIXED_PREFILL_BUDGET:-}" ] && MIXED_ARGS=(--mixed-prefill-token-budget "${MIXED_PREFILL_BUDGET}")
+
 # MAX_SEQS=4：RequestState UVA buffer 是 (max_num_seqs, max_model_len) int32
 # pinned，4 seqs = 4 MiB，SIGKILL 后重启预算也稳（见 DEPLOY.md §注意）。
 MAX_SEQS="${MAX_SEQS:-4}"
@@ -205,6 +211,7 @@ CMD=(
   --served-model-name qwen3.8-27b --host "${HOST}" --port "${PORT}"
   "${APIKEY_ARG[@]}"
   "${ITER_ARGS[@]}"
+  "${MIXED_ARGS[@]}"
   "${MNS_ARGS[@]}"
   "${KV_ARGS[@]}"
   "${PREFIX_ARGS[@]}"

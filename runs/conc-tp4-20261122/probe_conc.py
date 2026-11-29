@@ -290,6 +290,10 @@ def agg_metrics(wave: dict) -> dict:
     tps = [s["tps"] for s in streams]
     steps = [s["step_ms_p50"] for s in streams]
     tokps = [s["tok_per_step"] for s in streams]
+    # S132 WP0: G0 口径要求每路最低值与原始 streams 一起归档；mean 保留作对照。
+    tps_ok = [x for x in tps if x is not None]
+    tpot_ok = [x for x in tpot if x is not None]
+    ttfts = [s["ttft_ms"] for s in streams if s["ttft_ms"] is not None]
     out.update({
         "n_ok": len(streams),
         "total_tokens": tot,
@@ -298,6 +302,11 @@ def agg_metrics(wave: dict) -> dict:
         "agg_tps_sum_streams": sum(tps),
         "mean_tpot_ms": statistics.fmean(tpot),
         "mean_stream_tps": statistics.fmean(tps),
+        "min_stream_tps": min(tps_ok) if tps_ok else None,
+        "max_stream_tps": max(tps_ok) if tps_ok else None,
+        "min_stream_tpot_ms": min(tpot_ok) if tpot_ok else None,
+        "min_stream_ttft_ms": min(ttfts) if ttfts else None,
+        "max_stream_ttft_ms": max(ttfts) if ttfts else None,
         "mean_step_p50_ms": statistics.fmean(steps) if all(steps) else None,
         "mean_tok_per_step": statistics.fmean(tokps),
         "mean_ttft_ms": statistics.fmean(

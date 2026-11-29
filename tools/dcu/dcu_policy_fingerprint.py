@@ -445,6 +445,34 @@ KNOBS: list[dict] = [
              "path; TP4 M=16 1.99x, M=12 2.25x on the 7-shape blend)",
     ),
     dict(
+        name="VLLM_DCU_FP8_GEMV_MS16",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:2608",
+        post="cxx_flag",
+        note="S132 D1-A1: exact M=16 single-pass W8A16 stream arm (two 8-row "
+             "groups share one W chunk read/LUT widen; bit-identical to the "
+             "two-launch split); python side also needs FP8_M16_SINGLEPASS=1",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_MS16_CH4",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:2624",
+        post="cxx_flag",
+        note="S132 D1-A2: CH=4 independent dot2 chains inside the MS16 "
+             "single-pass kernel (NOT bitwise; own quality sign-off required)",
+    ),
+    dict(
+        name="FP8_M16_SINGLEPASS",
+        kind="bool",
+        default=False,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_fp8.py:107",
+        params={"mode": "in_set", "accept": "1,true,on"},
+        note="S132 D1-A1 python route: pass the exact M=16 batch as ONE call "
+             "instead of slicing into two M=8 launches; bit-identical routing",
+    ),
+    dict(
         name="VLLM_DCU_FP8_GEMV_SPLIT_MAX_M",
         kind="int",
         default=16,
@@ -1420,7 +1448,8 @@ SCAN_DIRS = ("vllm", "csrc", "tools/dcu")
 SCAN_EXTS = (".py", ".cu", ".cuh", ".cpp", ".h", ".sh")
 _NAME_RX = re.compile(
     r'"(VLLM_(?:DCU|GFX906|QWEN35|S24|SPEC)_[A-Z0-9_]+'
-    r'|VLLM_CUSTOM_(?:ALLREDUCE_ALGO|SCOPES_FOR_PROFILING))"')
+    r'|VLLM_CUSTOM_(?:ALLREDUCE_ALGO|SCOPES_FOR_PROFILING)'
+    r'|FP8_M16_SINGLEPASS)"')
 KNOB_NAMES = tuple(entry["name"] for entry in KNOBS)
 
 
@@ -1901,7 +1930,19 @@ def _service_argv_derived(warnings: list[str]) -> dict:
             _warn(warnings, f"COMPILATION_CONFIG={capture_raw!r}: {exc}")
         else:
             capture = "-" if sizes is None else ",".join(str(int(s)) for s in sizes)
-    return {"MAX_SEQS": max_seqs, "CAPTURE_SIZES": capture, "MBT": mbt}
+    # S132 D2: the mixed-step prefill budget rides the launcher argv
+    # (--mixed-prefill-token-budget).  Default 0 = off = today's behaviour.
+    mixed_raw = os.environ.get("MIXED_PREFILL_BUDGET")
+    if mixed_raw is None or str(mixed_raw).strip() == "":
+        mixed_budget = 0
+    else:
+        try:
+            mixed_budget = int(str(mixed_raw).strip())
+        except ValueError:
+            mixed_budget = "!ERR"
+            _warn(warnings, f"MIXED_PREFILL_BUDGET={mixed_raw!r}: not an integer")
+    return {"MAX_SEQS": max_seqs, "CAPTURE_SIZES": capture, "MBT": mbt,
+            "MIXED_BUDGET": mixed_budget}
 
 
 # ---------------------------------------------------------------------------
