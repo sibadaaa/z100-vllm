@@ -342,3 +342,47 @@ def test_rocm_unquantized_gemm_gfx950_wvsplitkrc_path(monkeypatch):
     x_view = wvsplitkrc_mock.call_args.args[0]
     assert x_view.is_contiguous()
     assert torch.allclose(out, ref, atol=1e-3, rtol=1e-3)
+
+
+@pytest.mark.parametrize(
+    "mode,n_tokens,n_out,expected",
+    [
+        ("rocblas", 4, 4096, True),
+        ("rocblas", 4, 8192, True),
+        ("rocblas", 4, 8193, False),
+        ("rocblas", 16, 62080, True),
+        ("rocblas", 3, 12, False),
+        ("rocblas-n4k", 4, 4096, True),
+        ("rocblas-n4k", 16, 4096, True),
+        ("rocblas-n4k", 16, 4097, False),
+        ("rocblas-n4k", 16, 62080, False),
+        ("rocblas-n4k", 3, 4096, False),
+        ("off", 16, 12, False),
+    ],
+)
+def test_gfx906_smallm_route_contract(mode, n_tokens, n_out, expected):
+    assert utils._gfx906_smallm_uses_rocblas(n_tokens, n_out, mode=mode) is expected
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("", "off"),
+        ("0", "off"),
+        ("rocblas", "rocblas"),
+        ("1", "rocblas"),
+        ("true", "rocblas"),
+        ("ROCBLAS-N4K", "rocblas-n4k"),
+    ],
+)
+def test_gfx906_smallm_env_modes(monkeypatch, raw, expected):
+    monkeypatch.setenv("VLLM_DCU_SMALLM_GEMM", raw)
+    assert utils._gfx906_smallm_mode() == expected
+
+
+def test_gfx906_smallm_unknown_mode_refuses(monkeypatch):
+    monkeypatch.setenv("VLLM_DCU_SMALLM_GEMM", "rocblas-n8k")
+    with pytest.raises(ValueError):
+        utils._gfx906_smallm_mode()
+    with pytest.raises(ValueError):
+        utils._gfx906_smallm_uses_rocblas(16, 4096)

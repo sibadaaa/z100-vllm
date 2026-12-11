@@ -607,12 +607,48 @@ def _gfx906_dense_gemv_enabled() -> bool:
 # `_GFX906_ROCBLAS_MAX_N` is the widest N (out features) where rocBLAS was
 # measured to win at M >= 4; above it the Triton path keeps the smallest M.
 _GFX906_ROCBLAS_MAX_N = 8192
+# S134 WP3: the narrower experimental output-dim band.  It deliberately does
+# NOT keep the `n >= 16` escape, so M=16 lm_head (m=62080) and mtp.fc
+# (m=5120) fall back to Triton while the N=12 in_proj calls stay on rocBLAS.
+_GFX906_ROCBLAS_N4K_MAX_N = 4096
+_SMALLM_OFF = ("", "0", "false", "no", "off")
+_SMALLM_LEGACY = ("rocblas", "1", "true", "yes", "on")
+
+
+def _gfx906_smallm_mode() -> str:
+    """Resolve VLLM_DCU_SMALLM_GEMM to off/rocblas/rocblas-n4k.
+
+    Unknown non-empty values raise: an experimental routing mode must not
+    silently degrade to a different dispatch at service start.
+    """
+    raw = os.environ.get("VLLM_DCU_SMALLM_GEMM", "").strip().lower()
+    if raw in _SMALLM_OFF:
+        return "off"
+    if raw in _SMALLM_LEGACY:
+        return "rocblas"
+    if raw == "rocblas-n4k":
+        return "rocblas-n4k"
+    raise ValueError(
+        f"VLLM_DCU_SMALLM_GEMM={raw!r} is not one of off/rocblas/rocblas-n4k"
+    )
 
 
 def _gfx906_smallm_rocblas_enabled() -> bool:
     """Whether small-M unquantized GEMMs prefer rocBLAS over Triton (S22)."""
-    raw = os.environ.get("VLLM_DCU_SMALLM_GEMM", "").strip().lower()
-    return raw in ("rocblas", "1", "true", "yes", "on")
+    return _gfx906_smallm_mode() != "off"
+
+
+def _gfx906_smallm_uses_rocblas(
+    n_tokens: int, n_out: int, mode: str | None = None
+) -> bool:
+    """Small-M rocBLAS routing contract (n_tokens = rows, n_out = width)."""
+    if mode is None:
+        mode = _gfx906_smallm_mode()
+    if mode == "rocblas":
+        return (n_tokens >= 4 and n_out <= _GFX906_ROCBLAS_MAX_N) or n_tokens >= 16
+    if mode == "rocblas-n4k":
+        return n_tokens >= 4 and n_out <= _GFX906_ROCBLAS_N4K_MAX_N
+    return False
 
 
 def _gfx906_bf16_route() -> int:
@@ -792,11 +828,7 @@ def rocm_unquantized_gemm_impl(
     # (29.8 ms/step, 13.2% of the step, see OPTIMIZATION_RESULTS.md 12.6b), so
     # the M >= 4 small-N band is worth rerouting.  Opt in with
     # VLLM_DCU_SMALLM_GEMM=rocblas; the default keeps upstream's choice.
-    small_m_rocblas = (
-        on_gfx906()
-        and _gfx906_smallm_rocblas_enabled()
-        and ((n >= 4 and m <= _GFX906_ROCBLAS_MAX_N) or n >= 16)
-    )
+    small_m_rocblas = on_gfx906() and _gfx906_smallm_uses_rocblas(n, m)
     if n <= 16 and not on_gfx9() and not small_m_rocblas:
         out = triton_matmul(x_view, weight).view(*x.shape[:-1], weight.shape[0])
         if bias is not None:

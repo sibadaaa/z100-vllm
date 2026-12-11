@@ -382,7 +382,9 @@ KNOBS: list[dict] = [
         default="",
         src="vllm/model_executor/layers/utils.py:554",
         post="smallm",
-        note="rocblas/1/true/yes/on opts small-M GEMMs into rocBLAS",
+        note="off/rocblas/rocblas-n4k; n4k keeps rocBLAS only for "
+             "n>=4 and m<=4096 (M=16 lm_head falls back to Triton); "
+             "unknown modes are refused by the consumer",
     ),
     dict(
         name="VLLM_DCU_FP8_PREFILL_CFG",
@@ -1817,11 +1819,14 @@ def _post_smallm(value, raw, ctx):
     token = str(value or "").strip().lower()
     if token in ("rocblas", "1", "true", "yes", "on"):
         return "rocblas", []
+    if token == "rocblas-n4k":
+        return "rocblas-n4k", []
     warnings: list[str] = []
     if token not in ("", "0", "false", "no", "off"):
         _warn(
             warnings,
-            f"VLLM_DCU_SMALLM_GEMM={raw!r} unrecognized -> off",
+            f"VLLM_DCU_SMALLM_GEMM={raw!r} unrecognized -> off "
+            "(consumer refuses unknown modes at startup)",
         )
     return "off", warnings
 
@@ -2591,6 +2596,13 @@ def _selftest() -> int:
             "FP8_GEMV_STREAM=-1 -> 0",
         )
         with_env(VLLM_DCU_FP8_GEMV_STREAM=None)
+
+        smallm_n4k = with_env(VLLM_DCU_SMALLM_GEMM="rocblas-n4k")
+        check(
+            effective(smallm_n4k, "VLLM_DCU_SMALLM_GEMM") == "rocblas-n4k",
+            "SMALLM_GEMM=rocblas-n4k -> rocblas-n4k",
+        )
+        with_env(VLLM_DCU_SMALLM_GEMM=None)
 
         # 12b. S128: the per-step token budget is a served-policy knob.
         saved_mbt = os.environ.pop("MBT", None)
