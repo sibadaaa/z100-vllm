@@ -1,0 +1,8 @@
+### arm k2c — config lines (full log stays untracked: arm_k2c.log)
+spec: num_spec_tokens=2
+capture (as passed): cudagraph_capture_sizes': [1, 2, 4, 8, 16, 24, 32]
+retention: prefix_cache_retention_interval': 1616
+block size: Setting attention block size to 1616
+lcm: kv lcm block sizes 1616
+engine acceptance (shutdown flush): Mean acceptance length: 2.13
+arm env overrides: [arm 11:52:45] k2c: k=2 retention=1616 capture=[1,2,4,8,16,24,32] extras=VLLM_DCU_FP8_GEMV_SPLIT_MAX_M=20 cache=/mnt/game/vllm-cache-g2

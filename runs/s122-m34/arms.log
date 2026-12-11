@@ -1,0 +1,235 @@
+[arm 10:20:19] k3: k=3 retention=1632 capture=[1,2,4,8,16,32] cache=/mnt/game/vllm-cache-g2
+[arm 10:23:55] k3: health 200 after 216s
+### k3 (2026-11-24T10:23:55+00:00) k=3 retention=1632 capture=[1,2,4,8,16,32]
+(APIServer pid=451824) INFO 11-24 10:23:25 [kv_cache_utils.py:866] kv lcm block sizes 1632
+(Worker_TP3 pid=452707) INFO 11-24 10:22:37 [interface.py:1105] Setting attention block size to 1632 tokens to ensure that attention page size is >= mamba page size.
+[conc=1 rep=0] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 103.612, "agg_tps_sum_streams": 103.41, "mean_tpot_ms": 9.67, "mean_stream_tps": 103.41, "mean_step_p50_ms": 37.153, "mean_tok_per_step": 3.931, "mean_ttft_ms": 2134.134, "max_decode_ms": 4941.512}
+[conc=2 rep=0] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 135.985, "agg_tps_sum_streams": 136.064, "mean_tpot_ms": 14.699, "mean_stream_tps": 68.032, "mean_step_p50_ms": 57.544, "mean_tok_per_step": 3.916, "mean_ttft_ms": 3567.747, "max_decode_ms": 7530.245}
+[conc=4 rep=0] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 126.28, "agg_tps_sum_streams": 142.476, "mean_tpot_ms": 28.267, "mean_stream_tps": 35.619, "mean_step_p50_ms": 102.458, "mean_tok_per_step": 3.479, "mean_ttft_ms": 6681.364, "max_decode_ms": 16217.713}
+[conc=8 rep=0] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 148.92, "agg_tps_sum_streams": 177.263, "mean_tpot_ms": 45.66, "mean_stream_tps": 22.158, "mean_step_p50_ms": 142.223, "mean_tok_per_step": 3.448, "mean_ttft_ms": 13043.54, "max_decode_ms": 27504.27}
+[conc=1 rep=1] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 106.535, "agg_tps_sum_streams": 106.327, "mean_tpot_ms": 9.405, "mean_stream_tps": 106.327, "mean_step_p50_ms": 36.641, "mean_tok_per_step": 3.961, "mean_ttft_ms": 2075.844, "max_decode_ms": 4805.921}
+[conc=2 rep=1] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 121.867, "agg_tps_sum_streams": 121.9, "mean_tpot_ms": 16.407, "mean_stream_tps": 60.95, "mean_step_p50_ms": 57.553, "mean_tok_per_step": 3.946, "mean_ttft_ms": 3694.603, "max_decode_ms": 8402.593}
+[conc=4 rep=1] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 125.228, "agg_tps_sum_streams": 142.049, "mean_tpot_ms": 28.334, "mean_stream_tps": 35.512, "mean_step_p50_ms": 102.88, "mean_tok_per_step": 3.615, "mean_ttft_ms": 6676.366, "max_decode_ms": 16354.038}
+[conc=8 rep=1] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 168.702, "agg_tps_sum_streams": 194.017, "mean_tpot_ms": 41.443, "mean_stream_tps": 24.252, "mean_step_p50_ms": 142.235, "mean_tok_per_step": 3.608, "mean_ttft_ms": 13011.611, "max_decode_ms": 23167.904}
+wrote /home/lyh/z100-vllm/runs/s122-m34/step_k3.json
+[conc=1 rep=0] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 104.195, "agg_tps_sum_streams": 103.992, "mean_tpot_ms": 9.616, "mean_stream_tps": 103.992, "mean_step_p50_ms": 36.651, "mean_tok_per_step": 3.931, "mean_ttft_ms": 299.209, "max_decode_ms": 4913.854}
+[conc=2 rep=0] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 136.703, "agg_tps_sum_streams": 136.789, "mean_tpot_ms": 14.621, "mean_stream_tps": 68.394, "mean_step_p50_ms": 57.367, "mean_tok_per_step": 3.916, "mean_ttft_ms": 339.616, "max_decode_ms": 7490.401}
+[conc=4 rep=0] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 126.49, "agg_tps_sum_streams": 142.622, "mean_tpot_ms": 28.235, "mean_stream_tps": 35.656, "mean_step_p50_ms": 102.323, "mean_tok_per_step": 3.479, "mean_ttft_ms": 542.443, "max_decode_ms": 16190.936}
+[conc=8 rep=0] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 161.904, "agg_tps_sum_streams": 187.083, "mean_tpot_ms": 43.374, "mean_stream_tps": 23.385, "mean_step_p50_ms": 142.209, "mean_tok_per_step": 3.439, "mean_ttft_ms": 926.586, "max_decode_ms": 25297.349}
+[conc=1 rep=1] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 107.885, "agg_tps_sum_streams": 107.674, "mean_tpot_ms": 9.287, "mean_stream_tps": 107.674, "mean_step_p50_ms": 36.842, "mean_tok_per_step": 3.961, "mean_ttft_ms": 285.377, "max_decode_ms": 4745.802}
+[conc=2 rep=1] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 137.157, "agg_tps_sum_streams": 137.234, "mean_tpot_ms": 14.574, "mean_stream_tps": 68.617, "mean_step_p50_ms": 56.968, "mean_tok_per_step": 3.946, "mean_ttft_ms": 331.472, "max_decode_ms": 7465.855}
+[conc=4 rep=1] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 118.462, "agg_tps_sum_streams": 141.935, "mean_tpot_ms": 28.416, "mean_stream_tps": 35.484, "mean_step_p50_ms": 102.203, "mean_tok_per_step": 3.588, "mean_ttft_ms": 641.472, "max_decode_ms": 16794.762}
+[conc=8 rep=1] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 180.774, "agg_tps_sum_streams": 202.299, "mean_tpot_ms": 39.741, "mean_stream_tps": 25.287, "mean_step_p50_ms": 142.258, "mean_tok_per_step": 3.594, "mean_ttft_ms": 974.362, "max_decode_ms": 22657.611}
+wrote /home/lyh/z100-vllm/runs/s122-m34/step_k3.json
+[arm 10:28:39] k3: step sweep rc=0
+[acc rep=0] ids C=8 drafts=613 A=3.3475 tok/step(stream)=3.778 step=142.20 per_pos=[0.8858, 0.7765, 0.6852] agg=142.6 err=0
+[acc rep=1] ids C=8 drafts=580 A=3.5397 tok/step(stream)=3.780 step=142.15 per_pos=[0.8966, 0.8448, 0.7983] agg=154.0 err=0
+[acc] A_med=3.4436 spread=0.1922 per_pos_med=[0.891, 0.811, 0.742]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k3_c8_ids.json
+[arm 10:29:31] k3: acc C=8 ids rc=0
+[acc rep=0] text C=8 drafts=680 A=3.0132 tok/step(stream)=3.094 step=155.90 per_pos=[0.8191, 0.6691, 0.525] agg=92.8 err=0
+[acc rep=1] text C=8 drafts=676 A=3.0325 tok/step(stream)=3.148 step=156.69 per_pos=[0.8299, 0.6672, 0.5355] agg=147.2 err=0
+[acc] A_med=3.0229 spread=0.0193 per_pos_med=[0.824, 0.668, 0.53]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k3_c8_text.json
+[arm 10:30:25] k3: acc C=8 text rc=0
+[acc rep=0] text C=4 drafts=341 A=3.0000 tok/step(stream)=3.188 step=110.25 per_pos=[0.8182, 0.6598, 0.522] agg=99.4 err=0
+[acc rep=1] text C=4 drafts=341 A=3.0000 tok/step(stream)=3.188 step=110.23 per_pos=[0.8182, 0.6598, 0.522] agg=99.8 err=0
+[acc] A_med=3.0000 spread=0.0000 per_pos_med=[0.818, 0.66, 0.522]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k3_c4_text.json
+[arm 10:30:46] k3: acc C=4 text rc=0
+[arm 10:32:14] k4: k=4 retention=1664 capture=[1,2,4,8,16,32,40] cache=/mnt/game/vllm-cache-g2
+[arm 10:37:36] k4: health 200 after 322s
+### k4 (2026-11-24T10:37:36+00:00) k=4 retention=1664 capture=[1,2,4,8,16,32,40]
+(APIServer pid=462327) INFO 11-24 10:36:48 [kv_cache_utils.py:866] kv lcm block sizes 1664
+(Worker_TP3 pid=463158) INFO 11-24 10:34:33 [interface.py:1105] Setting attention block size to 1664 tokens to ensure that attention page size is >= mamba page size.
+[conc=1 rep=0] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 84.336, "agg_tps_sum_streams": 84.172, "mean_tpot_ms": 11.88, "mean_stream_tps": 84.172, "mean_step_p50_ms": 45.062, "mean_tok_per_step": 3.931, "mean_ttft_ms": 3555.262, "max_decode_ms": 6070.931}
+[conc=2 rep=0] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 125.418, "agg_tps_sum_streams": 126.247, "mean_tpot_ms": 15.843, "mean_stream_tps": 63.124, "mean_step_p50_ms": 76.33, "mean_tok_per_step": 4.799, "mean_ttft_ms": 5133.741, "max_decode_ms": 8164.469}
+[conc=4 rep=0] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 103.634, "agg_tps_sum_streams": 120.756, "mean_tpot_ms": 33.594, "mean_stream_tps": 30.189, "mean_step_p50_ms": 133.715, "mean_tok_per_step": 3.883, "mean_ttft_ms": 6699.376, "max_decode_ms": 19761.898}
+[conc=8 rep=0] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 104.169, "agg_tps_sum_streams": 128.376, "mean_tpot_ms": 63.553, "mean_stream_tps": 16.047, "mean_step_p50_ms": 237.722, "mean_tok_per_step": 3.99, "mean_ttft_ms": 13007.033, "max_decode_ms": 37407.393}
+[conc=1 rep=1] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 109.12, "agg_tps_sum_streams": 108.907, "mean_tpot_ms": 9.182, "mean_stream_tps": 108.907, "mean_step_p50_ms": 45.498, "mean_tok_per_step": 4.961, "mean_ttft_ms": 2111.088, "max_decode_ms": 4692.084}
+[conc=2 rep=1] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 111.263, "agg_tps_sum_streams": 118.478, "mean_tpot_ms": 16.947, "mean_stream_tps": 59.239, "mean_step_p50_ms": 76.433, "mean_tok_per_step": 4.406, "mean_ttft_ms": 3594.641, "max_decode_ms": 9203.406}
+[conc=4 rep=1] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 113.96, "agg_tps_sum_streams": 134.329, "mean_tpot_ms": 30.091, "mean_stream_tps": 33.582, "mean_step_p50_ms": 133.771, "mean_tok_per_step": 4.338, "mean_ttft_ms": 6707.989, "max_decode_ms": 17970.88}
+[conc=8 rep=1] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 122.465, "agg_tps_sum_streams": 143.76, "mean_tpot_ms": 56.038, "mean_stream_tps": 17.97, "mean_step_p50_ms": 237.991, "mean_tok_per_step": 4.298, "mean_ttft_ms": 13014.333, "max_decode_ms": 33446.222}
+wrote /home/lyh/z100-vllm/runs/s122-m34/step_k4.json
+[arm 10:40:54] k4: step sweep rc=0
+[acc rep=0] ids C=8 drafts=447 A=4.5884 tok/step(stream)=4.722 step=237.55 per_pos=[0.9396, 0.9329, 0.9262, 0.7897] agg=134.0 err=0
+[acc rep=1] ids C=8 drafts=481 A=4.2786 tok/step(stream)=4.638 step=237.54 per_pos=[0.9127, 0.8462, 0.7775, 0.7422] agg=119.8 err=0
+[acc] A_med=4.4335 spread=0.3098 per_pos_med=[0.926, 0.89, 0.852, 0.766]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k4_c8_ids.json
+[arm 10:41:50] k4: acc C=8 ids rc=0
+[acc rep=0] text C=8 drafts=604 A=3.3990 tok/step(stream)=3.447 step=257.93 per_pos=[0.8278, 0.6523, 0.5199, 0.399] agg=75.8 err=0
+[acc rep=1] text C=8 drafts=602 A=3.4153 tok/step(stream)=3.446 step=257.42 per_pos=[0.809, 0.6561, 0.5249, 0.4252] agg=102.3 err=0
+[acc] A_med=3.4071 spread=0.0163 per_pos_med=[0.818, 0.654, 0.522, 0.412]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k4_c8_text.json
+[arm 10:42:54] k4: acc C=8 text rc=0
+[acc rep=0] text C=4 drafts=304 A=3.3849 tok/step(stream)=3.423 step=142.91 per_pos=[0.8125, 0.6579, 0.5066, 0.4079] agg=90.6 err=0
+[acc rep=1] text C=4 drafts=303 A=3.3861 tok/step(stream)=3.446 step=143.49 per_pos=[0.8185, 0.6568, 0.5017, 0.4092] agg=92.2 err=0
+[acc] A_med=3.3855 spread=0.0013 per_pos_med=[0.815, 0.657, 0.504, 0.409]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k4_c4_text.json
+[arm 10:43:19] k4: acc C=4 text rc=0
+[acc rep=0] text C=8 drafts=693 A=2.9625 tok/step(stream)=3.149 step=235.85 per_pos=[0.7561, 0.5368, 0.3867, 0.2828] agg=92.7 err=0
+[acc rep=1] text C=8 drafts=710 A=2.8873 tok/step(stream)=3.091 step=235.86 per_pos=[0.7423, 0.5113, 0.3704, 0.2634] agg=88.5 err=0
+[acc] A_med=2.9249 spread=0.0752 per_pos_med=[0.749, 0.524, 0.379, 0.273]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k4_c8_s119text.json
+[arm 10:44:15] k4: acc C=8 s119text rc=0
+[arm 10:44:25] k4: done (0 workers left)
+[arm 10:47:10] k2: k=2 retention=1616 capture=[1,2,4,8,16,24,32] cache=/mnt/game/vllm-cache-g2
+[arm 10:52:21] k2: health 200 after 311s
+### k2 (2026-11-24T10:52:21+00:00) k=2 retention=1616 capture=[1,2,4,8,16,24,32]
+(APIServer pid=474276) INFO 11-24 10:51:43 [kv_cache_utils.py:866] kv lcm block sizes 1616
+(Worker_TP2 pid=474999) INFO 11-24 10:49:29 [interface.py:1105] Setting attention block size to 1616 tokens to ensure that attention page size is >= mamba page size.
+[conc=1 rep=0] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 64.137, "agg_tps_sum_streams": 64.011, "mean_tpot_ms": 15.622, "mean_stream_tps": 64.011, "mean_step_p50_ms": 34.015, "mean_tok_per_step": 2.231, "mean_ttft_ms": 2159.54, "max_decode_ms": 7982.943}
+[conc=2 rep=0] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 118.086, "agg_tps_sum_streams": 117.861, "mean_tpot_ms": 16.969, "mean_stream_tps": 58.93, "mean_step_p50_ms": 50.522, "mean_tok_per_step": 2.971, "mean_ttft_ms": 3590.87, "max_decode_ms": 8671.392}
+[conc=4 rep=0] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 84.007, "agg_tps_sum_streams": 87.649, "mean_tpot_ms": 45.708, "mean_stream_tps": 21.912, "mean_step_p50_ms": 126.608, "mean_tok_per_step": 2.64, "mean_ttft_ms": 6665.953, "max_decode_ms": 24378.803}
+[conc=8 rep=0] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 144.798, "agg_tps_sum_streams": 158.423, "mean_tpot_ms": 50.566, "mean_stream_tps": 19.803, "mean_step_p50_ms": 136.449, "mean_tok_per_step": 2.849, "mean_ttft_ms": 13428.105, "max_decode_ms": 27566.651}
+[conc=1 rep=1] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 87.0, "agg_tps_sum_streams": 86.83, "mean_tpot_ms": 11.517, "mean_stream_tps": 86.83, "mean_step_p50_ms": 34.673, "mean_tok_per_step": 2.988, "mean_ttft_ms": 2127.451, "max_decode_ms": 5885.046}
+[conc=2 rep=1] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 92.618, "agg_tps_sum_streams": 105.018, "mean_tpot_ms": 19.322, "mean_stream_tps": 52.509, "mean_step_p50_ms": 50.09, "mean_tok_per_step": 2.546, "mean_ttft_ms": 3593.664, "max_decode_ms": 11055.897}
+[conc=4 rep=1] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 86.074, "agg_tps_sum_streams": 91.239, "mean_tpot_ms": 43.899, "mean_stream_tps": 22.81, "mean_step_p50_ms": 126.147, "mean_tok_per_step": 2.845, "mean_ttft_ms": 6673.024, "max_decode_ms": 23792.957}
+[conc=8 rep=1] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 141.004, "agg_tps_sum_streams": 155.936, "mean_tpot_ms": 51.558, "mean_stream_tps": 19.492, "mean_step_p50_ms": 136.476, "mean_tok_per_step": 2.756, "mean_ttft_ms": 13216.328, "max_decode_ms": 29048.253}
+wrote /home/lyh/z100-vllm/runs/s122-m34/step_k2.json
+[arm 10:55:38] k2: step sweep rc=0
+[acc rep=0] ids C=8 drafts=780 A=2.6244 tok/step(stream)=2.675 step=136.00 per_pos=[0.8654, 0.759] agg=122.8 err=0
+[acc rep=1] ids C=8 drafts=794 A=2.5793 tok/step(stream)=2.759 step=136.02 per_pos=[0.8338, 0.7456] agg=109.9 err=0
+[acc] A_med=2.6019 spread=0.0450 per_pos_med=[0.85, 0.752]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k2_c8_ids.json
+[arm 10:56:35] k2: acc C=8 ids rc=0
+[acc rep=0] text C=8 drafts=808 A=2.5347 tok/step(stream)=2.576 step=148.32 per_pos=[0.8416, 0.6931] agg=54.5 err=0
+[acc rep=1] text C=8 drafts=798 A=2.5664 tok/step(stream)=2.527 step=151.39 per_pos=[0.8546, 0.7118] agg=129.6 err=0
+[acc] A_med=2.5505 spread=0.0318 per_pos_med=[0.848, 0.702]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k2_c8_text.json
+[arm 10:57:35] k2: acc C=8 text rc=0
+[acc rep=0] text C=4 drafts=399 A=2.5689 tok/step(stream)=2.554 step=131.93 per_pos=[0.8596, 0.7093] agg=76.2 err=0
+[acc rep=1] text C=4 drafts=398 A=2.5754 tok/step(stream)=2.554 step=131.84 per_pos=[0.8618, 0.7136] agg=79.7 err=0
+[acc] A_med=2.5721 spread=0.0065 per_pos_med=[0.861, 0.711]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k2_c4_text.json
+[arm 10:58:03] k2: acc C=4 text rc=0
+[acc rep=0] text C=8 drafts=863 A=2.3731 tok/step(stream)=2.441 step=134.93 per_pos=[0.7845, 0.5886] agg=102.1 err=0
+[acc rep=1] text C=8 drafts=869 A=2.3556 tok/step(stream)=2.452 step=134.94 per_pos=[0.7837, 0.5719] agg=127.6 err=0
+[acc] A_med=2.3643 spread=0.0175 per_pos_med=[0.784, 0.58]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k2_c8_s119text.json
+[arm 10:58:46] k2: acc C=8 s119text rc=0
+[arm 10:58:55] k2: done (0 workers left)
+[arm 11:02:49] k2b: k=2 retention=1616 capture=[1,2,4,8,12,24] cache=/mnt/game/vllm-cache-g2
+[arm 11:08:00] k2b: health 200 after 311s
+### k2b (2026-11-24T11:08:00+00:00) k=2 retention=1616 capture=[1,2,4,8,12,24]
+(APIServer pid=486701) INFO 11-24 11:07:22 [kv_cache_utils.py:866] kv lcm block sizes 1616
+(Worker_TP2 pid=487397) INFO 11-24 11:05:08 [interface.py:1105] Setting attention block size to 1616 tokens to ensure that attention page size is >= mamba page size.
+[conc=1 rep=0] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 64.035, "agg_tps_sum_streams": 63.91, "mean_tpot_ms": 15.647, "mean_stream_tps": 63.91, "mean_step_p50_ms": 34.139, "mean_tok_per_step": 2.231, "mean_ttft_ms": 2102.7, "max_decode_ms": 7995.575}
+[conc=2 rep=0] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 117.281, "agg_tps_sum_streams": 117.056, "mean_tpot_ms": 17.086, "mean_stream_tps": 58.528, "mean_step_p50_ms": 50.876, "mean_tok_per_step": 2.971, "mean_ttft_ms": 4405.567, "max_decode_ms": 8730.965}
+[conc=4 rep=0] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 120.884, "agg_tps_sum_streams": 128.589, "mean_tpot_ms": 31.2, "mean_stream_tps": 32.147, "mean_step_p50_ms": 84.017, "mean_tok_per_step": 2.653, "mean_ttft_ms": 6770.622, "max_decode_ms": 16941.592}
+[conc=8 rep=0] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 140.8, "agg_tps_sum_streams": 156.744, "mean_tpot_ms": 51.232, "mean_stream_tps": 19.593, "mean_step_p50_ms": 136.644, "mean_tok_per_step": 2.77, "mean_ttft_ms": 12961.885, "max_decode_ms": 29090.914}
+[conc=1 rep=1] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 87.252, "agg_tps_sum_streams": 87.082, "mean_tpot_ms": 11.483, "mean_stream_tps": 87.082, "mean_step_p50_ms": 34.422, "mean_tok_per_step": 2.988, "mean_ttft_ms": 2103.088, "max_decode_ms": 5868.039}
+[conc=2 rep=1] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 92.426, "agg_tps_sum_streams": 104.582, "mean_tpot_ms": 19.394, "mean_stream_tps": 52.291, "mean_step_p50_ms": 50.441, "mean_tok_per_step": 2.546, "mean_ttft_ms": 3607.53, "max_decode_ms": 11079.155}
+[conc=4 rep=1] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 126.009, "agg_tps_sum_streams": 135.708, "mean_tpot_ms": 29.54, "mean_stream_tps": 33.927, "mean_step_p50_ms": 84.013, "mean_tok_per_step": 2.919, "mean_ttft_ms": 6721.083, "max_decode_ms": 16252.177}
+[conc=8 rep=1] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 138.899, "agg_tps_sum_streams": 153.89, "mean_tpot_ms": 52.171, "mean_stream_tps": 19.236, "mean_step_p50_ms": 136.357, "mean_tok_per_step": 2.715, "mean_ttft_ms": 12995.864, "max_decode_ms": 29452.894}
+wrote /home/lyh/z100-vllm/runs/s122-m34/step_k2b.json
+[arm 11:11:03] k2b: step sweep rc=0
+[acc rep=0] ids C=8 drafts=825 A=2.4824 tok/step(stream)=2.525 step=135.89 per_pos=[0.7745, 0.7079] agg=117.5 err=0
+[acc rep=1] ids C=8 drafts=780 A=2.6244 tok/step(stream)=2.687 step=135.84 per_pos=[0.8782, 0.7462] agg=128.8 err=0
+[acc] A_med=2.5534 spread=0.1419 per_pos_med=[0.826, 0.727]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k2b_c8_ids.json
+[arm 11:12:01] k2b: acc C=8 ids rc=0
+[acc rep=0] text C=8 drafts=797 A=2.5671 tok/step(stream)=2.589 step=148.85 per_pos=[0.8557, 0.7114] agg=51.0 err=0
+[acc rep=1] text C=8 drafts=809 A=2.5278 tok/step(stream)=2.540 step=151.29 per_pos=[0.843, 0.6848] agg=124.3 err=0
+[acc] A_med=2.5475 spread=0.0393 per_pos_med=[0.849, 0.698]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k2b_c8_text.json
+[arm 11:13:03] k2b: acc C=8 text rc=0
+[acc rep=0] text C=4 drafts=403 A=2.5385 tok/step(stream)=2.554 step=89.49 per_pos=[0.8511, 0.6873] agg=111.2 err=0
+[acc rep=1] text C=4 drafts=404 A=2.5371 tok/step(stream)=2.527 step=89.59 per_pos=[0.8465, 0.6906] agg=104.8 err=0
+[acc] A_med=2.5378 spread=0.0013 per_pos_med=[0.849, 0.689]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k2b_c4_text.json
+[arm 11:13:24] k2b: acc C=4 text rc=0
+[acc rep=0] text C=8 drafts=870 A=2.3529 tok/step(stream)=2.417 step=134.97 per_pos=[0.7747, 0.5782] agg=101.9 err=0
+[acc rep=1] text C=8 drafts=887 A=2.3067 tok/step(stream)=2.394 step=134.85 per_pos=[0.7678, 0.5389] agg=129.7 err=0
+[acc] A_med=2.3298 spread=0.0462 per_pos_med=[0.771, 0.559]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k2b_c8_s119text.json
+[arm 11:14:08] k2b: acc C=8 s119text rc=0
+[arm 11:14:17] k2b: done (0 workers left)
+[arm 11:15:40] k3b: k=3 retention=1632 capture=[1,2,4,8,16,32] extras=none cache=/mnt/game/vllm-cache-g2
+[arm 11:19:16] k3b: health 200 after 216s
+### k3b (2026-11-24T11:19:16+00:00) k=3 retention=1632 capture=[1,2,4,8,16,32]
+(APIServer pid=497637) INFO 11-24 11:18:46 [kv_cache_utils.py:866] kv lcm block sizes 1632
+(Worker_TP1 pid=498135) INFO 11-24 11:17:59 [interface.py:1105] Setting attention block size to 1632 tokens to ensure that attention page size is >= mamba page size.
+[conc=1 rep=0] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 103.28, "agg_tps_sum_streams": 103.079, "mean_tpot_ms": 9.701, "mean_stream_tps": 103.079, "mean_step_p50_ms": 37.082, "mean_tok_per_step": 3.931, "mean_ttft_ms": 2148.096, "max_decode_ms": 4957.376}
+[conc=2 rep=0] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 136.357, "agg_tps_sum_streams": 136.44, "mean_tpot_ms": 14.659, "mean_stream_tps": 68.22, "mean_step_p50_ms": 57.462, "mean_tok_per_step": 3.916, "mean_ttft_ms": 3580.468, "max_decode_ms": 7509.691}
+[conc=4 rep=0] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 126.108, "agg_tps_sum_streams": 142.264, "mean_tpot_ms": 28.309, "mean_stream_tps": 35.566, "mean_step_p50_ms": 102.425, "mean_tok_per_step": 3.479, "mean_ttft_ms": 6664.864, "max_decode_ms": 16240.066}
+[conc=8 rep=0] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 149.357, "agg_tps_sum_streams": 180.12, "mean_tpot_ms": 45.474, "mean_stream_tps": 22.515, "mean_step_p50_ms": 142.192, "mean_tok_per_step": 3.48, "mean_ttft_ms": 13039.764, "max_decode_ms": 27423.154}
+[conc=1 rep=1] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 107.715, "agg_tps_sum_streams": 107.504, "mean_tpot_ms": 9.302, "mean_stream_tps": 107.504, "mean_step_p50_ms": 36.62, "mean_tok_per_step": 3.961, "mean_ttft_ms": 2084.667, "max_decode_ms": 4753.291}
+[conc=2 rep=1] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 137.023, "agg_tps_sum_streams": 137.104, "mean_tpot_ms": 14.588, "mean_stream_tps": 68.552, "mean_step_p50_ms": 57.232, "mean_tok_per_step": 3.946, "mean_ttft_ms": 3573.132, "max_decode_ms": 7472.942}
+[conc=4 rep=1] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 126.515, "agg_tps_sum_streams": 143.893, "mean_tpot_ms": 27.978, "mean_stream_tps": 35.973, "mean_step_p50_ms": 102.515, "mean_tok_per_step": 3.615, "mean_ttft_ms": 6683.458, "max_decode_ms": 16187.824}
+[conc=8 rep=1] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 169.864, "agg_tps_sum_streams": 197.383, "mean_tpot_ms": 40.863, "mean_stream_tps": 24.673, "mean_step_p50_ms": 142.292, "mean_tok_per_step": 3.631, "mean_ttft_ms": 12910.386, "max_decode_ms": 24113.111}
+wrote /home/lyh/z100-vllm/runs/s122-m34/step_k3b.json
+[arm 11:22:01] k3b: step sweep rc=0
+[acc rep=0] ids C=8 drafts=574 A=3.5749 tok/step(stream)=3.806 step=142.18 per_pos=[0.9024, 0.8641, 0.8084] agg=157.6 err=0
+[acc rep=1] ids C=8 drafts=609 A=3.3629 tok/step(stream)=3.723 step=142.19 per_pos=[0.8933, 0.8259, 0.6437] agg=140.3 err=0
+[acc] A_med=3.4689 spread=0.2120 per_pos_med=[0.898, 0.845, 0.726]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k3b_c8_ids.json
+[arm 11:22:52] k3b: acc C=8 ids rc=0
+[acc rep=0] text C=8 drafts=668 A=3.0674 tok/step(stream)=3.020 step=155.66 per_pos=[0.8368, 0.6886, 0.5419] agg=49.0 err=0
+[acc rep=1] text C=8 drafts=665 A=3.0842 tok/step(stream)=3.057 step=156.90 per_pos=[0.8391, 0.6842, 0.5609] agg=148.5 err=0
+[acc] A_med=3.0758 spread=0.0168 per_pos_med=[0.838, 0.686, 0.551]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k3b_c8_text.json
+[arm 11:23:53] k3b: acc C=8 text rc=0
+[acc rep=0] text C=4 drafts=331 A=3.0967 tok/step(stream)=3.117 step=110.31 per_pos=[0.8429, 0.6858, 0.568] agg=107.3 err=0
+[acc rep=1] text C=4 drafts=331 A=3.0967 tok/step(stream)=3.117 step=110.32 per_pos=[0.8429, 0.6858, 0.568] agg=110.1 err=0
+[acc] A_med=3.0967 spread=0.0000 per_pos_med=[0.843, 0.686, 0.568]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k3b_c4_text.json
+[arm 11:24:14] k3b: acc C=4 text rc=0
+[acc rep=0] text C=8 drafts=762 A=2.6916 tok/step(stream)=2.834 step=140.79 per_pos=[0.7717, 0.5459, 0.374] agg=138.1 err=0
+[acc rep=1] text C=8 drafts=764 A=2.6793 tok/step(stream)=2.804 step=140.80 per_pos=[0.7631, 0.5458, 0.3704] agg=138.5 err=0
+[acc] A_med=2.6855 spread=0.0123 per_pos_med=[0.767, 0.546, 0.372]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k3b_c8_s119text.json
+[arm 11:24:56] k3b: acc C=8 s119text rc=0
+[arm 11:25:05] k3b: done (0 workers left)
+[arm 11:33:47] k4s20: k=4 retention=1664 capture=[1,2,4,8,16,32,40] extras=VLLM_DCU_FP8_GEMV_SPLIT_MAX_M=20 cache=/mnt/game/vllm-cache-g2
+[arm 11:39:03] k4s20: health 200 after 316s
+### k4s20 (2026-11-24T11:39:03+00:00) k=4 retention=1664 capture=[1,2,4,8,16,32,40]
+(APIServer pid=511322) INFO 11-24 11:38:20 [kv_cache_utils.py:866] kv lcm block sizes 1664
+(Worker_TP3 pid=512212) INFO 11-24 11:36:06 [interface.py:1105] Setting attention block size to 1664 tokens to ensure that attention page size is >= mamba page size.
+[conc=1 rep=0] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 83.989, "agg_tps_sum_streams": 83.825, "mean_tpot_ms": 11.93, "mean_stream_tps": 83.825, "mean_step_p50_ms": 45.76, "mean_tok_per_step": 3.931, "mean_ttft_ms": 2125.18, "max_decode_ms": 6096.02}
+[conc=2 rep=0] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 125.665, "agg_tps_sum_streams": 126.51, "mean_tpot_ms": 15.81, "mean_stream_tps": 63.255, "mean_step_p50_ms": 76.143, "mean_tok_per_step": 4.799, "mean_ttft_ms": 3575.39, "max_decode_ms": 8148.403}
+[conc=4 rep=0] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 115.973, "agg_tps_sum_streams": 118.187, "mean_tpot_ms": 33.859, "mean_stream_tps": 29.547, "mean_step_p50_ms": 128.999, "mean_tok_per_step": 3.866, "mean_ttft_ms": 6741.759, "max_decode_ms": 17659.275}
+[conc=8 rep=0] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 104.337, "agg_tps_sum_streams": 128.147, "mean_tpot_ms": 64.459, "mean_stream_tps": 16.018, "mean_step_p50_ms": 237.549, "mean_tok_per_step": 3.928, "mean_ttft_ms": 12943.129, "max_decode_ms": 39075.017}
+[conc=1 rep=1] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 109.736, "agg_tps_sum_streams": 109.522, "mean_tpot_ms": 9.131, "mean_stream_tps": 109.522, "mean_step_p50_ms": 45.262, "mean_tok_per_step": 4.961, "mean_ttft_ms": 2126.97, "max_decode_ms": 4665.729}
+[conc=2 rep=1] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 111.55, "agg_tps_sum_streams": 118.809, "mean_tpot_ms": 16.901, "mean_stream_tps": 59.404, "mean_step_p50_ms": 76.086, "mean_tok_per_step": 4.406, "mean_ttft_ms": 3615.908, "max_decode_ms": 9179.774}
+[conc=4 rep=1] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 118.484, "agg_tps_sum_streams": 135.413, "mean_tpot_ms": 29.829, "mean_stream_tps": 33.853, "mean_step_p50_ms": 128.913, "mean_tok_per_step": 4.191, "mean_ttft_ms": 6738.49, "max_decode_ms": 17285.104}
+[conc=8 rep=1] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 117.122, "agg_tps_sum_streams": 136.424, "mean_tpot_ms": 59.444, "mean_stream_tps": 17.053, "mean_step_p50_ms": 237.815, "mean_tok_per_step": 4.166, "mean_ttft_ms": 13041.411, "max_decode_ms": 33305.311}
+wrote /home/lyh/z100-vllm/runs/s122-m34/step_k4s20.json
+[arm 11:42:17] k4s20: step sweep rc=0
+[acc rep=0] ids C=8 drafts=519 A=3.9672 tok/step(stream)=4.638 step=237.36 per_pos=[0.8863, 0.7649, 0.6859, 0.6301] agg=110.2 err=0
+[acc rep=1] ids C=8 drafts=549 A=3.7341 tok/step(stream)=4.362 step=237.21 per_pos=[0.8944, 0.7869, 0.5774, 0.4754] agg=104.2 err=0
+[acc] A_med=3.8507 spread=0.2332 per_pos_med=[0.89, 0.776, 0.632, 0.553]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k4s20_c8_ids.json
+[arm 11:43:20] k4s20: acc C=8 ids rc=0
+[acc rep=0] text C=8 drafts=611 A=3.3552 tok/step(stream)=3.446 step=257.48 per_pos=[0.8085, 0.6383, 0.5074, 0.401] agg=51.0 err=0
+[acc rep=1] text C=8 drafts=599 A=3.4341 tok/step(stream)=3.447 step=259.64 per_pos=[0.828, 0.6494, 0.5359, 0.4207] agg=100.4 err=0
+[acc] A_med=3.3946 spread=0.0789 per_pos_med=[0.818, 0.644, 0.522, 0.411]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k4s20_c8_text.json
+[arm 11:44:27] k4s20: acc C=8 text rc=0
+[acc rep=0] text C=4 drafts=304 A=3.3882 tok/step(stream)=3.447 step=138.47 per_pos=[0.8191, 0.6447, 0.5197, 0.4046] agg=94.5 err=0
+[acc rep=1] text C=4 drafts=303 A=3.3960 tok/step(stream)=3.471 step=137.94 per_pos=[0.8251, 0.6469, 0.5215, 0.4026] agg=95.0 err=0
+[acc] A_med=3.3921 spread=0.0079 per_pos_med=[0.822, 0.646, 0.521, 0.404]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k4s20_c4_text.json
+[arm 11:44:51] k4s20: acc C=4 text rc=0
+[acc rep=0] text C=8 drafts=714 A=2.8782 tok/step(stream)=3.018 step=235.64 per_pos=[0.7479, 0.5042, 0.3655, 0.2605] agg=87.6 err=0
+[acc rep=1] text C=8 drafts=696 A=2.9526 tok/step(stream)=3.110 step=235.72 per_pos=[0.7529, 0.5474, 0.3879, 0.2644] agg=93.8 err=0
+[acc] A_med=2.9154 spread=0.0744 per_pos_med=[0.75, 0.526, 0.377, 0.262]
+wrote /home/lyh/z100-vllm/runs/s122-m34/acc_k4s20_c8_s119text.json
+[arm 11:45:48] k4s20: acc C=8 s119text rc=0
+[arm 11:45:57] k4s20: done (0 workers left)
+[arm 11:52:45] k2c: k=2 retention=1616 capture=[1,2,4,8,16,24,32] extras=VLLM_DCU_FP8_GEMV_SPLIT_MAX_M=20 cache=/mnt/game/vllm-cache-g2
+[arm 11:57:56] k2c: health 200 after 311s
+### k2c (2026-11-24T11:57:56+00:00) k=2 retention=1616 capture=[1,2,4,8,16,24,32]
+(APIServer pid=525609) INFO 11-24 11:57:18 [kv_cache_utils.py:866] kv lcm block sizes 1616
+(Worker_TP3 pid=526443) INFO 11-24 11:55:03 [interface.py:1105] Setting attention block size to 1616 tokens to ensure that attention page size is >= mamba page size.
+[conc=1 rep=0] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 63.458, "agg_tps_sum_streams": 63.334, "mean_tpot_ms": 15.789, "mean_stream_tps": 63.334, "mean_step_p50_ms": 35.0, "mean_tok_per_step": 2.231, "mean_ttft_ms": 2110.679, "max_decode_ms": 8068.372}
+[conc=2 rep=0] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 117.97, "agg_tps_sum_streams": 117.745, "mean_tpot_ms": 16.986, "mean_stream_tps": 58.872, "mean_step_p50_ms": 50.599, "mean_tok_per_step": 2.971, "mean_ttft_ms": 4412.415, "max_decode_ms": 8679.892}
+[conc=4 rep=0] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 90.609, "agg_tps_sum_streams": 94.878, "mean_tpot_ms": 42.238, "mean_stream_tps": 23.72, "mean_step_p50_ms": 116.141, "mean_tok_per_step": 2.637, "mean_ttft_ms": 6720.327, "max_decode_ms": 22602.264}
+[conc=8 rep=0] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 136.397, "agg_tps_sum_streams": 151.48, "mean_tpot_ms": 53.072, "mean_stream_tps": 18.935, "mean_step_p50_ms": 136.58, "mean_tok_per_step": 2.792, "mean_ttft_ms": 12938.181, "max_decode_ms": 29411.064}
+[conc=1 rep=1] {"conc": 1, "n_err": 0, "n_ok": 1, "total_tokens": 512, "agg_tps_all_live": 86.911, "agg_tps_sum_streams": 86.742, "mean_tpot_ms": 11.529, "mean_stream_tps": 86.742, "mean_step_p50_ms": 34.466, "mean_tok_per_step": 2.988, "mean_ttft_ms": 2106.531, "max_decode_ms": 5891.067}
+[conc=2 rep=1] {"conc": 2, "n_err": 0, "n_ok": 2, "total_tokens": 1024, "agg_tps_all_live": 92.586, "agg_tps_sum_streams": 104.787, "mean_tpot_ms": 19.357, "mean_stream_tps": 52.394, "mean_step_p50_ms": 50.418, "mean_tok_per_step": 2.546, "mean_ttft_ms": 3641.639, "max_decode_ms": 11059.726}
+[conc=4 rep=1] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 92.981, "agg_tps_sum_streams": 99.044, "mean_tpot_ms": 40.449, "mean_stream_tps": 24.761, "mean_step_p50_ms": 115.827, "mean_tok_per_step": 2.841, "mean_ttft_ms": 6696.549, "max_decode_ms": 22026.081}
+[conc=8 rep=1] {"conc": 8, "n_err": 0, "n_ok": 8, "total_tokens": 4096, "agg_tps_all_live": 141.209, "agg_tps_sum_streams": 155.56, "mean_tpot_ms": 51.663, "mean_stream_tps": 19.445, "mean_step_p50_ms": 136.428, "mean_tok_per_step": 2.741, "mean_ttft_ms": 12978.673, "max_decode_ms": 29006.732}
+wrote /home/lyh/z100-vllm/runs/s122-m34/step_k2c.json
+[arm 12:01:11] k2c: step sweep rc=0
+[arm 12:01:20] k2c: done (0 workers left)

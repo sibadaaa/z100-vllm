@@ -1,0 +1,48 @@
+# excerpt of wp2_trace_eager.log (full log kept on disk, not committed: mostly repeated triton/inductor warnings)
+1:[trace] launching eager+profiler 2026-11-23T07:42:27+00:00
+1366:(APIServer pid=404094) INFO 11-23 07:44:57 [wrapper.py:243] Torch profiling enabled. Traces will be saved to: /mnt/game/s30c-prof
+1387:(APIServer pid=404094) INFO 11-23 07:45:15 [launcher.py:195] Route: /start_profile, Methods: POST
+1388:(APIServer pid=404094) INFO 11-23 07:45:15 [launcher.py:195] Route: /stop_profile, Methods: POST
+1420:[trace] health 200 after 180s
+1430:[profile] all streams in decode; start_profile max_iterations=8
+1433:(Worker_TP3 pid=404910) ERROR 11-23 07:45:26 [multiproc_executor.py:1063] Traceback (most recent call last):
+1482:(Worker_TP3 pid=404910) ERROR 11-23 07:45:26 [multiproc_executor.py:1063] RuntimeError: all_reduce_fused, /mnt/game/port/build-sync/temp/csrc/custom_all_reduce.hip:343, 
+1484:(Worker_TP1 pid=404558) ERROR 11-23 07:45:26 [multiproc_executor.py:1063] Traceback (most recent call last):
+1533:(Worker_TP1 pid=404558) ERROR 11-23 07:45:26 [multiproc_executor.py:1063] RuntimeError: all_reduce_fused, /mnt/game/port/build-sync/temp/csrc/custom_all_reduce.hip:343, 
+1535:(Worker_TP2 pid=404735) ERROR 11-23 07:45:26 [multiproc_executor.py:1063] Traceback (most recent call last):
+1584:(Worker_TP2 pid=404735) ERROR 11-23 07:45:26 [multiproc_executor.py:1063] RuntimeError: all_reduce_fused, /mnt/game/port/build-sync/temp/csrc/custom_all_reduce.hip:343, 
+1586:(Worker_TP0 pid=404389) ERROR 11-23 07:45:26 [multiproc_executor.py:1063] Traceback (most recent call last):
+1635:(Worker_TP0 pid=404389) ERROR 11-23 07:45:26 [multiproc_executor.py:1063] RuntimeError: all_reduce_fused, /mnt/game/port/build-sync/temp/csrc/custom_all_reduce.hip:343, 
+1639:(Worker_TP0 pid=404389) INFO 11-23 07:45:26 [wrapper.py:243] Torch profiling enabled. Traces will be saved to: /mnt/game/s30c-prof
+1652:(APIServer pid=404094) ERROR 11-23 07:45:26 [async_llm.py:949] Traceback (most recent call last):
+1672:(APIServer pid=404094) ERROR 11-23 07:45:26 [async_llm.py:949]     raise RuntimeError(
+1673:(APIServer pid=404094) ERROR 11-23 07:45:26 [async_llm.py:949] RuntimeError: Worker failed with error 'all_reduce_fused, /mnt/game/port/build-sync/temp/csrc/custom_all_reduce.hip:343, ', please check the stack trace above for the root cause
+1675:(APIServer pid=404094) ERROR 11-23 07:45:26 [serving.py:502] Traceback (most recent call last):
+1699:(APIServer pid=404094) ERROR 11-23 07:45:26 [serving.py:502]     raise RuntimeError(
+1700:(APIServer pid=404094) ERROR 11-23 07:45:26 [serving.py:502] RuntimeError: Worker failed with error 'all_reduce_fused, /mnt/game/port/build-sync/temp/csrc/custom_all_reduce.hip:343, ', please check the stack trace above for the root cause
+1704:(APIServer pid=404094) ERROR 11-23 07:45:26 [serving.py:502] Traceback (most recent call last):
+1712:(APIServer pid=404094) INFO 11-23 07:45:26 [api_router.py:44] Profiler started.
+1715:Traceback (most recent call last):
+1746:[trace] post-wave C=1 health=000
+1747:[trace] stopping arm 2026-11-23T07:45:32+00:00
+1751:[trace] done 2026-11-23T07:45:37+00:00
+1754:[trace] launching eager+noAR+profiler 2026-11-23T07:56:28+00:00
+3114:(APIServer pid=419502) INFO 11-23 07:59:13 [wrapper.py:243] Torch profiling enabled. Traces will be saved to: /mnt/game/s30c-prof
+3135:(APIServer pid=419502) INFO 11-23 07:59:33 [launcher.py:195] Route: /start_profile, Methods: POST
+3136:(APIServer pid=419502) INFO 11-23 07:59:33 [launcher.py:195] Route: /stop_profile, Methods: POST
+3168:[trace] health 200 after 200s
+3177:[profile] all streams in decode; start_profile max_iterations=8
+3181:(Worker_TP0 pid=419857) INFO 11-23 07:59:42 [wrapper.py:243] Torch profiling enabled. Traces will be saved to: /mnt/game/s30c-prof
+3188:(APIServer pid=419502) INFO 11-23 08:00:43 [shm_broadcast.py:871] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
+3189:  -> ERR timed out
+3190:(APIServer pid=419502) INFO 11-23 08:01:43 [shm_broadcast.py:871] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
+3191:(APIServer pid=419502) INFO 11-23 08:02:43 [shm_broadcast.py:871] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
+3192:(APIServer pid=419502) INFO 11-23 08:03:43 [shm_broadcast.py:871] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
+3198:Traceback (most recent call last):
+3269:  File "/home/lyh/z100-vllm/vllm/distributed/device_communicators/shm_broadcast.py", line 971, in dequeue
+3273:  File "/home/lyh/z100-vllm/vllm/distributed/device_communicators/shm_broadcast.py", line 867, in acquire_read
+3274:    raise RuntimeError("cancelled")
+3275:RuntimeError: cancelled
+3279:(APIServer pid=419502) ERROR 11-23 08:04:39 [async_llm.py:949] Traceback (most recent call last):
+3296:(APIServer pid=419502) ERROR 11-23 08:04:39 [serving.py:502] Traceback (most recent call last):
+3319:(APIServer pid=419502) ERROR 11-23 08:04:39 [serving.py:502] Traceback (most recent call last):

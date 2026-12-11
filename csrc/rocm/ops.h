@@ -72,7 +72,7 @@ void gfx906_attnd_decode_inner(
     torch::Tensor& seq_lens, torch::Tensor& cu_query_lens, double scale,
     int64_t num_segments, bool delayed_merge, int64_t tps_hint,
     std::optional<torch::Tensor> k_descale,
-    std::optional<torch::Tensor> v_descale);
+    std::optional<torch::Tensor> v_descale, int64_t seg_stride);
 
 // S81: the int8_per_token_head sibling of the op above. Same signature plus
 // the two per-(token, head) scale caches; the KV page is

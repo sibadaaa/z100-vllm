@@ -1,0 +1,12 @@
+[arm 11:33:47] k4s20: k=4 retention=1664 capture=[1,2,4,8,16,32,40] extras=VLLM_DCU_FP8_GEMV_SPLIT_MAX_M=20 cache=/mnt/game/vllm-cache-g2
+[arm 11:39:03] k4s20: health 200 after 316s
+### k4s20 (2026-11-24T11:39:03+00:00) k=4 retention=1664 capture=[1,2,4,8,16,32,40]
+(APIServer pid=511322) INFO 11-24 11:38:20 [kv_cache_utils.py:866] kv lcm block sizes 1664
+(Worker_TP3 pid=512212) INFO 11-24 11:36:06 [interface.py:1105] Setting attention block size to 1664 tokens to ensure that attention page size is >= mamba page size.
+[arm 11:42:17] k4s20: step sweep rc=0
+[arm 11:43:20] k4s20: acc C=8 ids rc=0
+[arm 11:44:27] k4s20: acc C=8 text rc=0
+[arm 11:44:51] k4s20: acc C=4 text rc=0
+[arm 11:45:48] k4s20: acc C=8 s119text rc=0
+runs/s122-m34/run_arm_k.sh: line 155: 511322 Killed                  nohup "${CMD_ARR[@]}" >> "$OUT/arm_${TAG}.log" 2>&1
+[arm 11:45:57] k4s20: done (0 workers left)

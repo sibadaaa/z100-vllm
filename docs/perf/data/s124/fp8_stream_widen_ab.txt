@@ -1,0 +1,18 @@
+production streaming GEMV (rows=8 nt=512), N=4352 K=5120, 21.2 MiB W
+W widen                  M   ms        GB/s     
+LDS LUT (shipped)        1   0.0657    339.1    
+exact ALU (repo)         1   0.1390    160.3    
+exact ALU branchless     1   0.1180    188.9    
+
+LDS LUT (shipped)        2   0.0655    340.4    
+exact ALU (repo)         2   0.1421    156.8    
+exact ALU branchless     2   0.1204    185.1    
+
+LDS LUT (shipped)        4   0.1096    203.3    
+exact ALU (repo)         4   0.1694    131.5    
+exact ALU branchless     4   0.1475    151.1    
+
+LDS LUT (shipped)        8   0.2564    86.9     
+exact ALU (repo)         8   0.3703    60.2     
+exact ALU branchless     8   0.3200    69.6     
+

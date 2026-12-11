@@ -59,7 +59,7 @@ wait_health() {
   say "health 200 after ~$((i * 5))s (listener pid $lp = unit main pid)"
   [ "${lp_unverified:-0}" = "1" ] && \
     say "WARN: ss could not report the listener owner here; verified via unit state + MainPID only"
-  say "--- spec line (expect num_speculative_tokens: 2) ---"
+  say "--- spec line (expect num_speculative_tokens: 3) ---"
   $SUDO journalctl -u "$UNIT" --since "-30 min" --no-pager 2>/dev/null \
     | grep "spec=" | tail -1 || echo "NO SPEC LINE"
   say "--- policy fingerprint ---"

@@ -1,0 +1,28 @@
+== measured (this session) ==
+  WP1 C=8: 148.99 -> 144.29 ms = -4.70 ms/step (+3.15% on step)
+  WP1 C=4: 120.77 -> 114.12 ms = -6.65 ms/step (+5.51% on step)
+  WP2: NEGATIVE (see WP2_LMHEAD.md)
+  -> rest(32) 46.33 -> 41.63  (no other measured item moves it)
+  -> rest(16) 39.87 -> 33.22
+
+== the gate that the measurements support today ==
+  current (128 KiB)                          rest  46.33 step 150.38 -> agg id  181.2 / text  143.0  ( +0.0% /  +0.0%)
+  with WP1 @512 measured                     rest  41.63 step 145.68 -> agg id  187.0 / text  147.6  ( +3.2% /  +3.2%)
+  + norm fusion (projected -4.59)            rest  37.04 step 141.09 -> agg id  193.1 / text  152.4  ( +6.6% /  +6.6%)
+  + triton_matmul (projected -1.00)          rest  36.04 step 140.09 -> agg id  194.5 / text  153.5  ( +7.3% /  +7.3%)
+  + WP3 attn (projected -3.28)               rest  32.76 step 136.81 -> agg id  199.2 / text  157.2  ( +9.9% /  +9.9%)
+
+== C=4 chain (same, measured) ==
+  C=4 current                                rest  39.87 step 120.81 -> agg id  125.5 / text   89.8  ( +0.0% /  +0.0%)
+  C=4 with WP1 @512                          rest  33.22 step 114.16 -> agg id  132.8 / text   95.1  ( +5.8% /  +5.8%)
+
+== the P0-stacked face (BW=225 GB/s, leg = W/BW) ==
+  P0 + 128 KiB                               rest  46.33 step  73.36 -> agg id  371.4 / text  293.1  ( +0.0% /  +0.0%)
+  P0 + WP1 @512                              rest  41.63 step  68.66 -> agg id  396.8 / text  313.2  ( +6.8% /  +6.8%)
+  P0 + WP1 + all projected                   rest  32.76 step  59.79 -> agg id  455.7 / text  359.6  (+22.7% / +22.7%)
+  500 gate (id) needs step <= 54.50 ms; (text) 43.01 ms
+
+== verdict ==
+  the ONLY measured improvement available today is WP1: -4.70 ms/step at C=8, -6.65 at C=4
+  rest 46.33 -> 41.63; the design's 24.7 needs -21.63, i.e. 4.6x what the one adopted item delivers
+  24.7 stays unreachable; even the projected sum (-13.57) lands at 32.76

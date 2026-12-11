@@ -109,9 +109,15 @@ attnd_inner_decode_kernel(
     const int k_descale_stride,             // float elements per kv head
     const float* __restrict__ v_descale,    // per-kvh via +vds, or null
     const int v_descale_stride,             // float elements per kv head
-    const int segm_fp16) {                  // segm_output is fp16 (S56 WP2)
+    const int segm_fp16,                    // segm_output is fp16 (S56 WP2)
+    const int seg_stride_in) {              // segment dim of the buffers
   const int kvh = blockIdx.y;
   const int seg = blockIdx.z;
+  // S113 WP-1: the backend allocates the capacity-sized segment dim (e.g.
+  // 256 for gfx906 decode) while grid.z is the ACTIVE segment count; the
+  // address math must use the capacity stride, the loop bounds the active
+  // count. 0 keeps the historical NUM_SEGMENTS_PER_SEQ-only math.
+  const int seg_stride = seg_stride_in > 0 ? seg_stride_in : num_segments;
   const int q_len = cu_query_lens[1] - cu_query_lens[0];
   const int seq_len = seq_lens[0];
   const int ctx = seq_len - q_len;
@@ -378,7 +384,7 @@ attnd_inner_decode_kernel(
 
   // Lane t stores output dims [t*16, t*16+16); rows m partition (token, head).
   const size_t seg_base = ((size_t)token_abs * num_query_heads + head) *
-                              (num_segments * kHead) +
+                              (seg_stride * kHead) +
                           (size_t)seg * kHead + t * 16;
   if (segm_fp16) {
     // S56 WP2: fp16 segment output halves the workspace round trip. The
@@ -404,7 +410,7 @@ attnd_inner_decode_kernel(
   }
   if (t == 0) {
     const size_t stat = ((size_t)token_abs * num_query_heads + head) *
-                            num_segments +
+                            seg_stride +
                         seg;
     segm_max[stat] = m_run;
     segm_expsum[stat] = l_run;
@@ -420,7 +426,8 @@ void gfx906_attnd_decode_inner(
     torch::Tensor& seq_lens, torch::Tensor& cu_query_lens, double scale,
     int64_t num_segments, bool delayed_merge, int64_t tps_hint,
     std::optional<torch::Tensor> k_descale,
-    std::optional<torch::Tensor> v_descale) {
+    std::optional<torch::Tensor> v_descale,
+    int64_t seg_stride) {
   // Fail-fast gates for the supported subset; the Python dispatch checks the
   // same list and falls back to the Triton kernel when anything differs.
   TORCH_CHECK(query.scalar_type() == at::kHalf &&
@@ -460,6 +467,13 @@ void gfx906_attnd_decode_inner(
               "gfx906_attnd_decode_inner: segment buffer rows too small");
   TORCH_CHECK(num_segments >= 1 && num_segments <= segm_output.size(2),
               "gfx906_attnd_decode_inner: segment count out of range");
+  // S113 WP-1: seg_stride must cover the capacity-sized buffer; 0 keeps the
+  // historical "buffer dim == active count" contract.
+  const int seg_stride_i =
+      seg_stride > 0 ? (int)seg_stride : (int)num_segments;
+  TORCH_CHECK(seg_stride_i >= (int)num_segments &&
+                  seg_stride_i <= (int)segm_output.size(2),
+              "gfx906_attnd_decode_inner: seg_stride out of range");
   TORCH_CHECK(key_cache.size(1) <= 1 << 20,
               "gfx906_attnd_decode_inner: block size out of range");
 
@@ -530,14 +544,14 @@ void gfx906_attnd_decode_inner(
               sop, smx, sex, qp, kp, vp, btp, slp, cup, (float)scale,         \
               (int)num_segments, nq, page_stride, token_stride, head_stride,  \
               block_size, kds.first, kds.second, vds.first, vds.second,       \
-              segm_is_fp16);                                                  \
+              segm_is_fp16, seg_stride_i);                                    \
     else                                                                      \
       attnd_inner_decode_kernel<false, V>                                     \
           <<<grid, block, 0, stream>>>(                                       \
               sop, smx, sex, qp, kp, vp, btp, slp, cup, (float)scale,         \
               (int)num_segments, nq, page_stride, token_stride, head_stride,  \
               block_size, kds.first, kds.second, vds.first, vds.second,       \
-              segm_is_fp16);                                                  \
+              segm_is_fp16, seg_stride_i);                                    \
   } while (0)
 
   if (tps_hint == 4) {

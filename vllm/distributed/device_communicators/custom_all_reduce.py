@@ -599,7 +599,35 @@ class CustomAllreduce:
         # for 4 or more non NVLink-capable GPUs, custom allreduce provides
         # little performance improvement over NCCL.
         if self.world_size == 2 or self.fully_connected:
-            return self.batch_invariant or inp_size < self.max_size
+            if self.batch_invariant:
+                return True
+            # S113 WP-3.3: on the DCU build this branch used to return True
+            # for any algorithm. Only the push kernels (oneshot/1stage) read
+            # the activation directly; every pull algorithm goes through the
+            # registered buffer, and the packaging that used to stage into it
+            # was deleted in S33 WP2 while this early return kept selecting
+            # it. Refuse (-> RCCL) unless the algorithm is one we can serve.
+            if dcu_custom_ar_enabled() and _dcu_custom_ar_algo() not in (
+                "oneshot",
+                "1stage",
+            ):
+                logger.warning_once(
+                    "VLLM_DCU_CUSTOM_AR=1 needs VLLM_CUSTOM_ALLREDUCE_ALGO="
+                    "oneshot (or 1stage) for a %d-rank group; keeping the "
+                    "RCCL all-reduce.",
+                    self.world_size,
+                )
+                return False
+            # S101 (2026-11-17): push 模式下内核可用区间是注册区按 rank 均分
+            # (csrc/custom_all_reduce.hip: chunk_bytes = reg_buffer_sz /
+            # world_size)，只按 max_size 过门会把 (max_size/world_size,
+            # max_size] 的 payload 送进 TORCH_CHECK(input_size <= chunk_bytes)
+            # 直接 abort：TP=2 上一条带 ~800 视觉 token 的请求即在
+            # all_reduce hip:279 处崩掉整个引擎。超限的一律回 RCCL。
+            limit = self.max_size
+            if _dcu_custom_ar_algo() in ("oneshot", "1stage"):
+                limit = self.max_size // max(1, self.world_size)
+            return inp_size <= limit
         if dcu_custom_ar_enabled():
             # WP2 opt-in for PCIe-only multi-rank groups. Without a forced
             # algorithm the C++ dispatch launches nothing for this topology,

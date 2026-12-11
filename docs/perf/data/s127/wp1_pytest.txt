@@ -1,0 +1,76 @@
+................ssF..................................................... [ 28%]
+........................................................................ [ 57%]
+........................................................................ [ 85%]
+....................................                                     [100%]
+=================================== FAILURES ===================================
+________________ test_block_gemv_nkb1_spreads_k_over_the_block _________________
+
+tmp_path = PosixPath('/tmp/pytest-of-lyh/pytest-16/test_block_gemv_nkb1_spreads_k0')
+
+    def test_block_gemv_nkb1_spreads_k_over_the_block(tmp_path):
+        """Nkb == 1 (block_k == K) must use the whole block, not one thread.
+    
+        Before S124 the generic loop handed each thread one `kb`, so with nkb == 1
+        thread 0 streamed the whole row and the block ran ~30x slower
+        (`tools/dcu/gemv-attrib/fp8_perchannel_nkb1.cpp`: 10.5 vs 341.8 GB/s).  The
+        numeric contract is unchanged (same products, same fp32 accumulation), so
+        this pins correctness *and* that the call is no longer thread-starved.
+    
+        Runs in a child process with the streaming arm disabled: the stream kernel
+        is picked by a ``static`` read of ``VLLM_DCU_FP8_GEMV_STREAM`` on the first
+        call of the process, so a fresh interpreter is the only way to reach
+        ``fp8_emu_gemv_block`` from a test.  M = 1..4 only: at M >= 5 the same entry
+        takes the tiled GEMM (`gemv_use_gemm`), where the block loop under test does
+        not exist.
+        """
+        import json
+        import os
+        import subprocess
+        import sys
+    
+        script = tmp_path / "nkb1_child.py"
+        script.write_text(_NKB1_SCRIPT)
+        env = dict(os.environ)
+        env["VLLM_DCU_FP8_GEMV_STREAM"] = "0"
+        env["VLLM_DCU_FP8_GEMV_WA"] = "0"
+        env["VLLM_DCU_FP8_GEMV_WHOLEA_M8_LF"] = "0"
+        env["VLLM_DCU_FP8_GEMV_WHOLEA_M8"] = "0"
+        proc = subprocess.run(
+            [sys.executable, str(script)], capture_output=True, text=True, env=env
+        )
+        assert proc.returncode == 0, proc.stderr[-4000:]
+        line = [ln for ln in proc.stdout.splitlines() if ln.startswith("RESULT ")]
+        assert line, proc.stdout[-4000:]
+        res = json.loads(line[-1][len("RESULT ") :])
+        for m, r in res.items():
+            assert r["err_many"] < 1e-5, f"m={m} block-scaled path: {r['err_many']}"
+            assert r["err_one"] < 1e-5, f"m={m} nkb==1 path wrong: {r['err_one']}"
+            # The thread-starved loop was ~30x; require the spread-K path to land
+            # within 3x of the many-block-scaled call on the same bytes.
+>           assert r["t_one"] < 3.0 * r["t_many"], (
+                f"m={m}: nkb==1 is thread-starved again "
+                f"({r['t_one']:.1f} us vs {r['t_many']:.1f} us)"
+            )
+E           AssertionError: m=1: nkb==1 is thread-starved again (89.5 us vs 29.5 us)
+E           assert 89.51125144958496 < (3.0 * 29.455700516700745)
+
+/home/lyh/z100-vllm/tests/kernels/quantization/test_gfx906_fp8_emu.py:527: AssertionError
+---------------------------- Captured log teardown -----------------------------
+WARNING  vllm.distributed.parallel_state:parallel_state.py:2695 torch.accelerator.empty_host_cache() only available in Pytorch >=2.9
+=============================== warnings summary ===============================
+../../home/lyh/z100-vllm/.venv/lib/python3.10/site-packages/torch/jit/_script.py:365: 14 warnings
+  /home/lyh/z100-vllm/.venv/lib/python3.10/site-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+../../home/lyh/z100-vllm/.venv/lib/python3.10/site-packages/_pytest/cacheprovider.py:469
+  /home/lyh/z100-vllm/.venv/lib/python3.10/site-packages/_pytest/cacheprovider.py:469: PytestCacheWarning: cache could not write path /home/lyh/z100-vllm/.pytest_cache/v/cache/nodeids: [Errno 13] Permission denied: '/home/lyh/z100-vllm/.pytest_cache/v/cache/nodeids'
+    config.cache.set("cache/nodeids", sorted(self.cached_nodeids))
+
+../../home/lyh/z100-vllm/.venv/lib/python3.10/site-packages/_pytest/cacheprovider.py:423
+  /home/lyh/z100-vllm/.venv/lib/python3.10/site-packages/_pytest/cacheprovider.py:423: PytestCacheWarning: cache could not write path /home/lyh/z100-vllm/.pytest_cache/v/cache/lastfailed: [Errno 13] Permission denied: '/home/lyh/z100-vllm/.pytest_cache/v/cache/lastfailed'
+    config.cache.set("cache/lastfailed", self.lastfailed)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED ../../home/lyh/z100-vllm/tests/kernels/quantization/test_gfx906_fp8_emu.py::test_block_gemv_nkb1_spreads_k_over_the_block
+1 failed, 249 passed, 2 skipped, 16 warnings in 92.75s (0:01:32)

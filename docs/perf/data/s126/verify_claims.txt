@@ -1,0 +1,55 @@
+== 1. trace census (wp1_verdict.txt numbers) ==
+  [OK  ] steps: got 8 want 8
+  [OK  ] tiled launches: got 2080 want 2080
+  [OK  ] tiled launch/step: got 260.0 want 260.0
+  [OK  ] face ms/step: got 104.05 want 104.05
+  [OK  ] verify portion = 64 layers x 4: got 256 want 256
+  [OK  ] draft portion/step: got 4.0 want 4.0
+  [OK  ] bucket 825 launches/step: got 65.0 want 65.0
+  [OK  ] bucket 825 ms/step: got 54.3 want 54.3
+  [OK  ] bucket 300 launches/step: got 69.12 want 69.12
+  [OK  ] bucket 300 ms/step: got 21.32 want 21.32
+  [OK  ] bucket 350 launches/step: got 48.5 want 48.5
+  [OK  ] bucket 350 ms/step: got 17.41 want 17.41
+  [OK  ] bucket 100 launches/step: got 65.0 want 65.0
+  [OK  ] bucket 100 ms/step: got 7.33 want 7.33
+  [OK  ] bucket 275 launches/step: got 12.38 want 12.38
+  [OK  ] bucket 275 ms/step: got 3.69 want 3.69
+  [OK  ] bucket share of the 5 routed buckets (gate_up %): got 52.2 want 52.2
+  [OK  ] face share of C=8 step (%): got 69.7 want 69.7
+== 2. WP1 matrix / A-B (wp1_matrix.txt, wp1_gateup_ab.txt) ==
+  [OK  ] gate_up M=32 cfg1 gain: got 1.335 want 1.335
+  [OK  ] gate_up M=32 cfg4 gain: got 1.038 want 1.041
+  [OK  ] down M=32 cfg4 gain: got 0.755 want 0.755
+  [OK  ] qkv M=32 cfg2 gain: got 1.065 want 1.065
+  [OK  ] A/B gate_up auto: got 823.2 want 823.2
+  [OK  ] A/B gate_up cfg1: got 616.6 want 616.6
+== 3. verdict arithmetic ==
+  [info] face total: ('104.05',)
+  [info] routed face: ('90.42',)
+  [info] multiplier: None
+  [info] save: ('13.63',)
+  [OK  ] face/routed: got 1.1507 want 1.1507
+  [OK  ] new step: got 135.68 want 135.68
+  [OK  ] new agg tok/s: got 163.2 want 163.2
+  [OK  ] step gain %: got -9.1 want -9.1
+== 4. cliff + TP2 (wp1_tp2_map.txt) ==
+  [OK  ] cfg4 @ N=1920: got 165.1 want 165.1
+  [OK  ] cfg4 @ N=2048: got 321.9 want 321.9
+  [OK  ] tp2 gate_up: got 1.45 want 1.45
+  [OK  ] tp2 down_mlp: got 1.341 want 1.341
+  [OK  ] tp2 q_proj: got 1.518 want 1.518
+  [OK  ] tp2 o_proj: got 1.339 want 1.339
+== 5. weighted alternatives (from the matrix cells) ==
+  [OK  ] all->cfg4 weighted: got 0.8864 want 0.8866
+  [OK  ] all->cfg1 weighted: got 1.151 want 1.1509
+== 6. window vs whole-trace accounting ==
+  [OK  ] window draft + verify: got 104.06 want 104.06
+  [OK  ] difference vs whole-trace: got 0.01 want 0.01
+== 7. chain arithmetic (wp0_chain_calc.txt) ==
+  [OK  ] gate_up auto ns/K: got 160.78 want 160.78
+  [OK  ] resident CTAs cfg2: got '1' want '1'
+  [OK  ] resident CTAs cfg1: got '2' want '2'
+  [OK  ] VGPR auto x threads: got 56320 want 56320
+  [OK  ] VGPR cfg1 x threads: got 31744 want 31744
+  [OK  ] CU regs / 2: got 32768 want 32768

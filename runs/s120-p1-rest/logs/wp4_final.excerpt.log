@@ -1,0 +1,9 @@
+[wp4] launching combined arm
+[wp4] health 200 after 250s
+[wp4] C=1/2 sentinels done
+[wp4] sweep done
+[wp4] text sweep done
+[wp4] arm stopped; restoring production
+/tmp/wp4_final.sh: line 54: 702940 Killed                  nohup "${CMD_ARR[@]}" >> "$OUT/wp4_final.log" 2>&1
+[wp4] production health 200 after 220s
+[wp4] done

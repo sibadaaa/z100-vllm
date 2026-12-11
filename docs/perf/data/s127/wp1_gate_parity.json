@@ -1,0 +1,120 @@
+{
+ "env_raw": "0",
+ "on": false,
+ "rows": [
+  {
+   "M": 24,
+   "shape": "gate_up",
+   "N": 8704,
+   "K": 5120,
+   "gate_cfg": 0,
+   "gate_cfg_forced_on": 1,
+   "bitwise": true,
+   "gate_off_is_cfg0": true,
+   "max_abs_diff": 0.0
+  },
+  {
+   "M": 24,
+   "shape": "down_mlp",
+   "N": 5120,
+   "K": 4352,
+   "gate_cfg": 0,
+   "gate_cfg_forced_on": 0,
+   "bitwise": true,
+   "gate_off_is_cfg0": true,
+   "max_abs_diff": 0.0
+  },
+  {
+   "M": 24,
+   "shape": "gdn_qkvz",
+   "N": 4096,
+   "K": 5120,
+   "gate_cfg": 0,
+   "gate_cfg_forced_on": 0,
+   "bitwise": true,
+   "gate_off_is_cfg0": true,
+   "max_abs_diff": 0.0
+  },
+  {
+   "M": 24,
+   "shape": "out_proj",
+   "N": 5120,
+   "K": 1536,
+   "gate_cfg": 0,
+   "gate_cfg_forced_on": 0,
+   "bitwise": true,
+   "gate_off_is_cfg0": true,
+   "max_abs_diff": 0.0
+  },
+  {
+   "M": 24,
+   "shape": "qkv_fused",
+   "N": 3584,
+   "K": 5120,
+   "gate_cfg": 0,
+   "gate_cfg_forced_on": 0,
+   "bitwise": true,
+   "gate_off_is_cfg0": true,
+   "max_abs_diff": 0.0
+  },
+  {
+   "M": 32,
+   "shape": "gate_up",
+   "N": 8704,
+   "K": 5120,
+   "gate_cfg": 0,
+   "gate_cfg_forced_on": 1,
+   "bitwise": true,
+   "gate_off_is_cfg0": true,
+   "max_abs_diff": 0.0
+  },
+  {
+   "M": 32,
+   "shape": "down_mlp",
+   "N": 5120,
+   "K": 4352,
+   "gate_cfg": 0,
+   "gate_cfg_forced_on": 0,
+   "bitwise": true,
+   "gate_off_is_cfg0": true,
+   "max_abs_diff": 0.0
+  },
+  {
+   "M": 32,
+   "shape": "gdn_qkvz",
+   "N": 4096,
+   "K": 5120,
+   "gate_cfg": 0,
+   "gate_cfg_forced_on": 0,
+   "bitwise": true,
+   "gate_off_is_cfg0": true,
+   "max_abs_diff": 0.0
+  },
+  {
+   "M": 32,
+   "shape": "out_proj",
+   "N": 5120,
+   "K": 1536,
+   "gate_cfg": 0,
+   "gate_cfg_forced_on": 0,
+   "bitwise": true,
+   "gate_off_is_cfg0": true,
+   "max_abs_diff": 0.0
+  },
+  {
+   "M": 32,
+   "shape": "qkv_fused",
+   "N": 3584,
+   "K": 5120,
+   "gate_cfg": 0,
+   "gate_cfg_forced_on": 0,
+   "bitwise": true,
+   "gate_off_is_cfg0": true,
+   "max_abs_diff": 0.0
+  }
+ ],
+ "n_rows": 10,
+ "n_routed": 2,
+ "all_bitwise": true,
+ "all_off_is_cfg0": true
+}

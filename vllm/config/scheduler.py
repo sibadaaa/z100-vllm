@@ -208,6 +208,20 @@ class SchedulerConfig:
     already-admitted prompt, so a long prompt can take up to N times as many
     steps to finish prefilling."""
 
+    mixed_prefill_token_budget: int = Field(default=0, ge=0)
+    """S132 D2: when nonzero and the running batch holds at least one decoding
+    request, the TOTAL prefill tokens scheduled in one step -- running chunk
+    continuations plus new waiting admissions combined -- is capped at this
+    budget.  Decode (incl. speculative) rows keep their own budget and are
+    never crowded out: they are scheduled from the uncapped token budget, and
+    the cap shrinks only prefill chunks.  0 (the default) keeps today's
+    behaviour exactly: one aggregate budget shared by everything.
+
+    This is a mixed-step tail-latency knob (ITL p99/max of concurrent decodes
+    while a long prompt prefills), not a throughput knob: capping prefill
+    spreads the same prompt over more steps.  A single-request (C=1) engine
+    never takes this path because there is no decode to protect."""
+
     async_scheduling: bool | None = None
     """If set to False, disable async scheduling. Async scheduling helps to
     avoid gaps in GPU utilization, leading to better latency and throughput.

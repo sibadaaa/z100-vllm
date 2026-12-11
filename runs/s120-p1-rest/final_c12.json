@@ -1,0 +1,214 @@
+{
+ "base": "http://127.0.0.1:8003",
+ "prompt_tok": 2048,
+ "gen": 64,
+ "prompt_file": null,
+ "prompt_mode": "ids",
+ "n_prompts": null,
+ "prompt_sha256": null,
+ "reps": 2,
+ "waves": [
+  {
+   "conc": 1,
+   "prompt_tok": 2048,
+   "prompt_mode": "ids",
+   "gen": 64,
+   "seed0": 5100,
+   "wave_wall_ms": 3745.12873099593,
+   "streams": [
+    {
+     "seed": 5100,
+     "ttft_ms": 2927.8665840029134,
+     "n_chunks": 20,
+     "tokens": 64,
+     "decode_ms": 817.0550569993793,
+     "tok_per_step": 3.3157894736842106,
+     "step_ms_p50": 38.49651500058826,
+     "step_ms_p90": 43.49980499682715,
+     "step_ms_mean": 43.00289773680944,
+     "tpot_ms": 12.969127888879036,
+     "tps": 77.10618698251061,
+     "text_md5": "6d5afea95bd1bf088019c5bb05a4c3ad",
+     "text_head": "acteristic\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t",
+     "err": null
+    }
+   ],
+   "errors": [],
+   "all_live_decode_ms": 817.0550569993793
+  },
+  {
+   "conc": 2,
+   "prompt_tok": 2048,
+   "prompt_mode": "ids",
+   "gen": 64,
+   "seed0": 5200,
+   "wave_wall_ms": 7278.25700599351,
+   "streams": [
+    {
+     "seed": 5200,
+     "ttft_ms": 5994.687802995031,
+     "n_chunks": 21,
+     "tokens": 64,
+     "decode_ms": 1283.4629520002636,
+     "tok_per_step": 3.15,
+     "step_ms_p50": 61.079179500666214,
+     "step_ms_p90": 63.59319000330288,
+     "step_ms_mean": 64.17314760001318,
+     "tpot_ms": 20.372427809527995,
+     "tps": 49.08595133331676,
+     "text_md5": "69e62a35b3536634881f312f2ff12226",
+     "text_head": "\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}\r\n\t\t}",
+     "err": null
+    },
+    {
+     "seed": 5201,
+     "ttft_ms": 5994.620422003209,
+     "n_chunks": 21,
+     "tokens": 64,
+     "decode_ms": 1283.7500139939948,
+     "tok_per_step": 3.15,
+     "step_ms_p50": 61.182059998827754,
+     "step_ms_p90": 63.52294999669539,
+     "step_ms_mean": 64.18750069969974,
+     "tpot_ms": 20.37698434911103,
+     "tps": 49.0749751222941,
+     "text_md5": "e14f01ec7b136eeb5b04d856e71b21a1",
+     "text_head": "\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t\t\"\t",
+     "err": null
+    }
+   ],
+   "errors": [],
+   "all_live_decode_ms": 1283.7500139939948
+  },
+  {
+   "conc": 1,
+   "prompt_tok": 2048,
+   "prompt_mode": "ids",
+   "gen": 64,
+   "seed0": 6100,
+   "wave_wall_ms": 3419.4829400003073,
+   "streams": [
+    {
+     "seed": 6100,
+     "ttft_ms": 2426.9777619992965,
+     "n_chunks": 23,
+     "tokens": 64,
+     "decode_ms": 992.396257002838,
+     "tok_per_step": 2.8636363636363638,
+     "step_ms_p50": 37.690771499910625,
+     "step_ms_p90": 74.27705699956277,
+     "step_ms_mean": 45.10892077285627,
+     "tpot_ms": 15.752321539727587,
+     "tps": 63.48270618257666,
+     "text_md5": "651c7fc9be846a96fb2ac65f0cf52ab2",
+     "text_head": "\n\n app/src/main/java/com/example/fooddeliveryapp/MainActivity.java\n```java\npackage com.example.fooddeliveryapp;\n\nimport ",
+     "err": null
+    }
+   ],
+   "errors": [],
+   "all_live_decode_ms": 992.396257002838
+  },
+  {
+   "conc": 2,
+   "prompt_tok": 2048,
+   "prompt_mode": "ids",
+   "gen": 64,
+   "seed0": 6200,
+   "wave_wall_ms": 5039.491268005804,
+   "streams": [
+    {
+     "seed": 6200,
+     "ttft_ms": 3641.77386299707,
+     "n_chunks": 20,
+     "tokens": 64,
+     "decode_ms": 1208.904473001894,
+     "tok_per_step": 3.3157894736842106,
+     "step_ms_p50": 57.51321499701589,
+     "step_ms_p90": 115.45552000461612,
+     "step_ms_mean": 63.626551210626005,
+     "tpot_ms": 19.188959888918955,
+     "tps": 52.11329878163276,
+     "text_md5": "a9b0dfc9739809d67e6a86317e6049e8",
+     "text_head": ".\n#\n#\n\t#\n\t#\n\t#\n\t#\n\t#\n\t#\n\t#\n\t#\n\t#\n\t#\n\t#\n\t#\n\t#\n\t#\n\t#\n\t#\n\t#\n\t#\n\t#",
+     "err": null
+    },
+    {
+     "seed": 6201,
+     "ttft_ms": 3641.9726029998856,
+     "n_chunks": 25,
+     "tokens": 64,
+     "decode_ms": 1397.4700740000117,
+     "tok_per_step": 2.625,
+     "step_ms_p50": 57.517674500559224,
+     "step_ms_p90": 58.41515900101513,
+     "step_ms_mean": 58.22791975000049,
+     "tpot_ms": 22.18206466666685,
+     "tps": 45.081466266875836,
+     "text_md5": "3f4dada239a6fbfadd6b1e2460c62c04",
+     "text_head": " \n\nuser\nPlease\nassistant\n<think>\nThe user has sent a message that appears to be a large block of garbled text - it looks",
+     "err": null
+    }
+   ],
+   "errors": [],
+   "all_live_decode_ms": 1397.6688140028273
+  }
+ ],
+ "agg": [
+  {
+   "conc": 1,
+   "n_err": 0,
+   "n_ok": 1,
+   "total_tokens": 64,
+   "agg_tps_all_live": 78.33009471239173,
+   "agg_tps_sum_streams": 77.10618698251061,
+   "mean_tpot_ms": 12.969127888879036,
+   "mean_stream_tps": 77.10618698251061,
+   "mean_step_p50_ms": 38.49651500058826,
+   "mean_tok_per_step": 3.3157894736842106,
+   "mean_ttft_ms": 2927.8665840029134,
+   "max_decode_ms": 817.0550569993793
+  },
+  {
+   "conc": 2,
+   "n_err": 0,
+   "n_ok": 2,
+   "total_tokens": 128,
+   "agg_tps_all_live": 99.70788596275627,
+   "agg_tps_sum_streams": 98.16092645561085,
+   "mean_tpot_ms": 20.374706079319512,
+   "mean_stream_tps": 49.080463227805424,
+   "mean_step_p50_ms": 61.130619749746984,
+   "mean_tok_per_step": 3.15,
+   "mean_ttft_ms": 5994.65411249912,
+   "max_decode_ms": 1283.7500139939948
+  },
+  {
+   "conc": 1,
+   "n_err": 0,
+   "n_ok": 1,
+   "total_tokens": 64,
+   "agg_tps_all_live": 64.49036818547471,
+   "agg_tps_sum_streams": 63.48270618257666,
+   "mean_tpot_ms": 15.752321539727587,
+   "mean_stream_tps": 63.48270618257666,
+   "mean_step_p50_ms": 37.690771499910625,
+   "mean_tok_per_step": 2.8636363636363638,
+   "mean_ttft_ms": 2426.9777619992965,
+   "max_decode_ms": 992.396257002838
+  },
+  {
+   "conc": 2,
+   "n_err": 0,
+   "n_ok": 2,
+   "total_tokens": 128,
+   "agg_tps_all_live": 91.5810660705928,
+   "agg_tps_sum_streams": 97.1947650485086,
+   "mean_tpot_ms": 20.685512277792903,
+   "mean_stream_tps": 48.5973825242543,
+   "mean_step_p50_ms": 57.51544474878756,
+   "mean_tok_per_step": 2.9703947368421053,
+   "mean_ttft_ms": 3641.8732329984778,
+   "max_decode_ms": 1397.4700740000117
+  }
+ ]
+}

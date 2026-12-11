@@ -1,0 +1,72 @@
+== WP3 step table (probe_conc ids face, gen=512, per-C medians) ==
+  arm     C    step         spread  tok/st step-model  all-live  sum-str err
+  k2      1   34.34           0.66   2.610       76.0      75.6     75.4   0
+  k2      2   50.31           0.43   2.758      109.7     105.4    111.4   0
+  k2      4  126.38           0.46   2.742       86.8      85.0     89.4   0
+  k2      8  136.46           0.03   2.802      164.3     142.9    157.2   0
+  k2b     1   34.28           0.28   2.610       76.1      75.6     75.5   0
+  k2b     2   50.66           0.44   2.758      108.9     104.9    110.8   0
+  k2b     4   84.02           0.00   2.786      132.6     123.4    132.1   0
+  k2b     8  136.50           0.29   2.742      160.7     139.8    155.3   0
+  k2c     1   34.73           0.53   2.610       75.1      75.2     75.0   0
+  k2c     2   50.51           0.18   2.758      109.2     105.3    111.3   0
+  k2c     4  115.98           0.31   2.739       94.5      91.8     97.0   0
+  k2c     8  136.50           0.15   2.767      162.2     138.8    153.5   0
+  k3      1   36.75           0.19   3.946      107.4     106.0    105.8   0
+  k3      2   57.17           0.40   3.931      137.5     136.9    137.0   0
+  k3      4  102.26           0.12   3.533      138.2     122.5    142.3   0
+  k3      8  142.23           0.05   3.516      197.8     171.3    194.7   0
+  k3b     1   36.85           0.46   3.946      107.1     105.5    105.3   0
+  k3b     2   57.35           0.23   3.931      137.1     136.7    136.8   0
+  k3b     4  102.47           0.09   3.547      138.5     126.3    143.1   0
+  k3b     8  142.24           0.10   3.555      200.0     159.6    188.8   0
+  k4      1   45.28           0.44   4.446       98.2      96.7     96.5   0
+  k4      2   76.38           0.10   4.603      120.5     118.3    122.4   0
+  k4      4  133.74           0.06   4.111      122.9     108.8    127.5   0
+  k4      8  237.86           0.27   4.144      139.4     113.3    136.1   0
+  k4s20   1   45.51           0.50   4.446       97.7      96.9     96.7   0
+  k4s20   2   76.11           0.06   4.603      120.9     118.6    122.7   0
+  k4s20   4  128.96           0.09   4.029      125.0     117.2    126.8   0
+  k4s20   8  237.68           0.27   4.047      136.2     110.7    132.3   0
+
+== WP3 C=8 500 gate (A from the same lifecycle's acceptance probe) ==
+  (k2c is excluded: it ran --no-acc as the capture-rounding control; see §6 of the result doc)
+  arm     A(ids)  A(text)    step  step-model  all-live    M3 (SM>=500 & live>=450)
+  k2       2.602    2.551  136.46       152.5     142.9                        FAIL
+  k2b      2.553    2.547  136.50       149.6     139.8                        FAIL
+  k3       3.444    3.023  142.23       193.7     171.3                        FAIL
+  k3b      3.469    3.076  142.24       195.1     159.6                        FAIL
+  k4       4.433    3.407  237.86       149.1     113.3                        FAIL
+  k4s20    3.851    3.395  237.68       129.6     110.7                        FAIL
+
+== round decomposition (only where the leg has a measured trace) ==
+  k2: step 136.46 ms at M=24 -- NOT decomposable here (no trace at this row count);
+        M=32 is the only row count with a production trace caliber (S119 T1b).
+  k2b: step 136.50 ms at M=24 -- NOT decomposable here (no trace at this row count);
+        M=32 is the only row count with a production trace caliber (S119 T1b).
+  k2c: step 136.50 ms at M=24 -- NOT decomposable here (no trace at this row count);
+        M=32 is the only row count with a production trace caliber (S119 T1b).
+  k3: step 142.23 = leg 104.05 (M=32 trace, S119) + rest 38.18
+        leg BW implied 58.4 GB/s; rest share 26.8%
+        for 500 t/s (step-model, A=3.444): step <= 55.10 ms (currently +87.14 ms, i.e. 2.58x)
+        -- and the leg alone is 104.05 ms, 1.89x the whole step budget: the 500 gate cannot be reached by touching rest at all.
+        for 450 t/s (step-model, A=3.444): step <= 61.22 ms (currently +81.01 ms, i.e. 2.32x)
+  k3b: step 142.24 = leg 104.05 (M=32 trace, S119) + rest 38.19
+        leg BW implied 58.4 GB/s; rest share 26.9%
+        for 500 t/s (step-model, A=3.469): step <= 55.50 ms (currently +86.74 ms, i.e. 2.56x)
+        -- and the leg alone is 104.05 ms, 1.87x the whole step budget: the 500 gate cannot be reached by touching rest at all.
+        for 450 t/s (step-model, A=3.469): step <= 61.67 ms (currently +80.57 ms, i.e. 2.31x)
+  k4: step 237.86 ms at M=40 -- NOT decomposable here (no trace at this row count);
+        M=32 is the only row count with a production trace caliber (S119 T1b).
+  k4s20: step 237.68 ms at M=40 -- NOT decomposable here (no trace at this row count);
+        M=32 is the only row count with a production trace caliber (S119 T1b).
+
+== per-C tier table under the gate caliber (best arm) ==
+  best arm: k3b
+   C    step  A(ids)  step-model  all-live  500 needs step
+   1   36.85   3.946       107.1     105.5          7.89 ms
+   2   57.35   3.931       137.1     136.7         15.72 ms
+   4  102.47   3.547       138.5     126.3         28.38 ms
+   8  142.24   3.469       195.1     159.6         55.50 ms
+
+wrote /home/lyh/z100-vllm/runs/s122-m34/gate500.json

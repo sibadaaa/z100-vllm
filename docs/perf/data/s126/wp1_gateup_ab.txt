@@ -1,0 +1,3 @@
+gate_up   N=8704  K=5120  M=32  auto=  823.2us  cfg1=  616.6us  cfg5=  616.6us   gain(cfg1)=1.335x  gain(cfg5)=1.335x   spread auto/cfg1 = 0.3%/0.4%
+down_mlp  N=5120  K=4352  M=32  auto=  307.1us  cfg1=  307.1us  cfg5=  307.1us   gain(cfg1)=1.000x  gain(cfg5)=1.000x   spread auto/cfg1 = 0.8%/0.0%
+qkv       N=3072  K=5120  M=32  auto=  295.8us  cfg1=  295.8us  cfg5=  295.8us   gain(cfg1)=1.000x  gain(cfg5)=1.000x   spread auto/cfg1 = 0.8%/0.8%

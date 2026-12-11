@@ -41,6 +41,7 @@ from vllm.v1.attention.ops.triton_reshape_and_cache_flash import (
     triton_reshape_and_cache_flash_per_token_head_quant,
 )
 from vllm.v1.attention.ops.triton_unified_attention import (
+    gfx906_decode_segm_dtype,
     gfx906_decode_segments_capacity,
     unified_attention,
 )
@@ -71,6 +72,10 @@ class TritonAttentionMetadata:
     num_actual_tokens: int  # Number of tokens excluding padding.
     max_query_len: int
     query_start_loc: torch.Tensor
+    # Host copy of query_start_loc (batch_size + 1). The S130 row-wise prefill
+    # split slices per-row views on the host, so it needs the boundaries as
+    # Python ints; reading them off the GPU tensor would sync per row.
+    query_start_loc_cpu: torch.Tensor | None
     max_seq_len: int
     seq_lens: torch.Tensor
     block_table: torch.Tensor
@@ -181,6 +186,10 @@ class TritonAttentionMetadataBuilder(AttentionMetadataBuilder[TritonAttentionMet
                 self.vllm_config.scheduler_config.max_num_seqs * (spec_tokens + 1),
             )
         headdim_padded = next_power_of_2(self.headdim)
+        # S114 WP-3: the decode/verify split-KV path re-reads this workspace
+        # once per forward in reduce_segments, so its dtype is a traffic knob
+        # (VLLM_GFX906_ATTN_DECODE_SEGM_FP16); max/expsum stay fp32.
+        segm_dtype = gfx906_decode_segm_dtype()
         self.softmax_segm_output = torch.empty(
             (
                 segm_rows,
@@ -188,7 +197,7 @@ class TritonAttentionMetadataBuilder(AttentionMetadataBuilder[TritonAttentionMet
                 self.num_par_softmax_segments,
                 headdim_padded,
             ),
-            dtype=torch.float32,
+            dtype=segm_dtype,
             device=device,
         )
         self.softmax_segm_max = torch.empty(
@@ -257,6 +266,7 @@ class TritonAttentionMetadataBuilder(AttentionMetadataBuilder[TritonAttentionMet
             num_actual_tokens=num_actual_tokens,
             max_query_len=max_query_len,
             query_start_loc=query_start_loc,
+            query_start_loc_cpu=common_attn_metadata.query_start_loc_cpu,
             max_seq_len=max_seq_len,
             seq_lens=seq_lens,
             block_table=block_table_tensor,
@@ -772,6 +782,7 @@ class TritonAttentionImpl(AttentionImpl):
             mm_prefix_clamp_sliding_window=getattr(
                 layer, "mm_prefix_clamp_sliding_window", False
             ),
+            cu_seqlens_q_cpu=attn_metadata.query_start_loc_cpu,
         )
 
         return output

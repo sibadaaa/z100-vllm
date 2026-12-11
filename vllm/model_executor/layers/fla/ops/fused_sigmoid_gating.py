@@ -424,7 +424,14 @@ def _fused_sigmoid_gating_delta_rule_indexed_decode_gfx906(
         except (AttributeError, RuntimeError):
             pass
 
-    gathered_state = initial_state[ssm_state_indices].contiguous()
+    # S113 WP-4: a negative state index means "no state for this token" in the
+    # kernel contract (csrc/mamba/gfx906_decode_kernels.cu:417-421: zero output,
+    # state untouched). A bare `initial_state[indices]` gather/scatter instead
+    # wraps to the LAST slot, reading and then overwriting an unrelated
+    # request's state. Mirror the eager path's guard.
+    valid = ssm_state_indices >= 0
+    safe = ssm_state_indices.clamp(0, initial_state.shape[0] - 1)
+    gathered_state = initial_state[safe].contiguous()
     o, gathered_state = _fused_sigmoid_gating_delta_rule_decode_gfx906(
         A_log=A_log,
         a=a,
@@ -439,7 +446,12 @@ def _fused_sigmoid_gating_delta_rule_indexed_decode_gfx906(
         initial_state=gathered_state,
         use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
     )
-    initial_state[ssm_state_indices] = gathered_state.to(initial_state.dtype)
+    if not bool(valid.all()):
+        # o is (1, tokens, HV, V); the slot axis is dim 1 here.
+        o = o.masked_fill(~valid.view(1, -1, 1, 1), 0)
+        gathered_state = gathered_state.clone()
+        gathered_state[~valid] = 0
+    initial_state[safe[valid]] = gathered_state[valid].to(initial_state.dtype)
     return o, initial_state
 
 
@@ -490,7 +502,12 @@ def fused_sigmoid_gating_delta_rule_update_kv_cache_gfx906(
         except (AttributeError, RuntimeError):
             pass
 
-    gathered_state = initial_state[ssm_state_indices].transpose(-1, -2).contiguous()
+    # S113 WP-4: same negative-index guard as the indexed decode above; this
+    # variant keeps the KV cache state transposed, so the guard is applied on
+    # the slot axis before the transpose.
+    valid = ssm_state_indices >= 0
+    safe = ssm_state_indices.clamp(0, initial_state.shape[0] - 1)
+    gathered_state = initial_state[safe].transpose(-1, -2).contiguous()
     o, gathered_state = _fused_sigmoid_gating_delta_rule_decode_gfx906(
         A_log=A_log,
         a=a,
@@ -505,7 +522,12 @@ def fused_sigmoid_gating_delta_rule_update_kv_cache_gfx906(
         initial_state=gathered_state,
         use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
     )
-    initial_state[ssm_state_indices] = gathered_state.transpose(-1, -2).to(
+    if not bool(valid.all()):
+        # o is (1, tokens, HV, V); the slot axis is dim 1 here.
+        o = o.masked_fill(~valid.view(1, -1, 1, 1), 0)
+        gathered_state = gathered_state.clone()
+        gathered_state[~valid] = 0
+    initial_state[safe[valid]] = gathered_state[valid].transpose(-1, -2).to(
         initial_state.dtype
     )
     return o, initial_state

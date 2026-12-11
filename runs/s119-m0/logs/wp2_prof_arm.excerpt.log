@@ -1,0 +1,17 @@
+# excerpt of wp2_prof_arm.log (full log kept on disk, not committed: mostly repeated triton/inductor warnings)
+1:[wp2-arm] exported 65 knobs; effective SPLIT=/home/lyh/z100-vllm/.s117/arms/build_wp1/_rocm_C.abi3.so
+2:[wp2-arm] 2026-11-23T07:21:14+00:00 profiler={"profiler":"torch","torch_profiler_dir":"/mnt/game/s30c-prof","torch_profiler_with_stack":false}
+3:[wp2-arm] k=3 argv OK; cache root for the arm: VLLM_CACHE_ROOT=/mnt/game/vllm-cache-g2
+4:[wp2-arm] launching C=1 2026-11-23T07:21:14+00:00
+2134:(APIServer pid=384523) INFO 11-23 07:24:35 [shm_broadcast.py:871] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
+2135:(APIServer pid=384523) INFO 11-23 07:25:35 [shm_broadcast.py:871] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
+2136:(APIServer pid=384523) INFO 11-23 07:26:35 [shm_broadcast.py:871] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
+2137:(APIServer pid=384523) INFO 11-23 07:27:35 [shm_broadcast.py:871] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
+2138:(APIServer pid=384523) INFO 11-23 07:28:35 [shm_broadcast.py:871] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
+2139:(APIServer pid=384523) INFO 11-23 07:29:35 [shm_broadcast.py:871] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
+2140:(APIServer pid=384523) INFO 11-23 07:30:35 [shm_broadcast.py:871] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
+2159:[wp2-arm] HEALTH TIMEOUT
+2160:Traceback (most recent call last):
+2213:  File "/home/lyh/z100-vllm/vllm/distributed/device_communicators/shm_broadcast.py", line 971, in dequeue
+2217:  File "/home/lyh/z100-vllm/vllm/distributed/device_communicators/shm_broadcast.py", line 864, in acquire_read
+2219:  File "/home/lyh/z100-vllm/vllm/distributed/device_communicators/shm_broadcast.py", line 210, in wait

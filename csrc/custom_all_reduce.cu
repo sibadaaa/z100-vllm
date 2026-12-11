@@ -101,6 +101,43 @@ __global__ void dcu_reg_buffer_copy_kernel(
 }
 #endif
 
+#if defined(USE_ROCM)
+// S113 WP-3: stage `bytes` from `src` into the IPC-registered buffer `dst`
+// with the compute-engine copy kernel (never hipMemcpyAsync -- see the
+// stale-read note on dcu_reg_buffer_copy_kernel above), then fail closed.
+// Returns silently when dst is null (caller passes the raw input instead).
+static void dcu_stage_reg_buffer(void* dst, const void* src, int64_t bytes,
+                                 cudaStream_t stream) {
+  if (dst == nullptr || src == nullptr || bytes <= 0) return;
+  const int nwords = (int)(bytes / 4);
+  const int tail = (int)(bytes % 4);
+  const int threads = 256;
+  const int blocks = (int)std::min<int64_t>(
+      (int64_t)vllm::kMaxBlocks, std::max<int64_t>(1, (nwords + threads - 1) / threads));
+  dcu_reg_buffer_copy_kernel<<<blocks, threads, 0, stream>>>(
+      reinterpret_cast<const uint32_t*>(src), reinterpret_cast<uint32_t*>(dst),
+      nwords,
+      reinterpret_cast<const uint8_t*>(src) + (int64_t)nwords * 4,
+      reinterpret_cast<uint8_t*>(dst) + (int64_t)nwords * 4, tail);
+  // S113 WP-3 fail-closed: a launch that did not even start would leave the
+  // peer-visible buffer holding the previous step's activations, which is the
+  // exact S33 stale-read failure mode. Refuse instead.
+  const hipError_t err = hipGetLastError();
+  STD_TORCH_CHECK(err == hipSuccess,
+                  "custom allreduce: staging copy launch failed (",
+                  hipGetErrorString(err),
+                  "); refusing to run on a stale registered buffer");
+}
+#else
+// Non-ROCm builds keep the upstream path (no push mode, no staging copy).
+static void dcu_stage_reg_buffer(void* dst, const void* src, int64_t bytes,
+                                 cudaStream_t stream) {
+  if (dst == nullptr || src == nullptr || bytes <= 0) return;
+  STD_CUDA_CHECK(cudaMemcpyAsync(dst, src, (size_t)bytes,
+                                 cudaMemcpyDeviceToDevice, stream));
+}
+#endif
+
 // S33 WP2 debug probe (scaled): per call, after the copy kernel, scan the
 // whole registered buffer on-device for "all zeros" (the seq0 failure
 // signature) and log it; value dumps are downsampled (first 2 calls, then
@@ -266,6 +303,14 @@ void all_reduce(fptr_t _fa, torch::stable::Tensor& inp,
   if (reg_buffer) {
     STD_TORCH_CHECK((input_size) <= (chunk_bytes > 0 ? chunk_bytes
                                                      : reg_buffer_sz_bytes));
+    // S113 WP-3: outside push mode the pull kernels read the registered
+    // buffer, so the activations must be staged into it -- the S33 delete of
+    // this copy (while the Python side still passes buffer_ptrs for the
+    // default 2stage/auto dispatch) silently all-reduced the previous step's
+    // data. Push mode reads `src` directly and skips the copy by design.
+    if (!dcu_push_mode) {
+      dcu_stage_reg_buffer(reg_buffer, inp.const_data_ptr(), input_size, stream);
+    }
   } else {
     reg_buffer = inp.mutable_data_ptr();
   }

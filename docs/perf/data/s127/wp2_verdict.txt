@@ -1,0 +1,20 @@
+[C=8] base [142.21, 142.19, 142.17, 142.21]
+      gate [127.49, 127.53, 127.53, 127.54, 127.52]
+      medians 142.20 -> 127.53 ms/step  save 14.67 (10.32%)  gain 1.1151x
+      step-model tok/s base 198.4  gate 226.9
+      all-live tok/s base [153.9, 136.8, 143.2, 172.6] med 148.6
+                    gate [165.8, 182.7, 178.9, 175.1, 168.0] med 175.1  (+17.9%)
+      worst-case pair save 14.63 ms/step  gate(>=6.0) PASS
+[C=4] base [102.27, 102.46, 102.75, 102.24] med 102.36
+      gate [102.49, 102.52, 102.85, 102.25, 102.84] med 102.52  delta +0.16 ms  gate(|d|<=1.0) PASS
+[sentinels] C=1/C=2 greedy md5, base vs gate
+      c1: base ['119bf97af3f86e74a7b906f10289cd7f', 'f553f05791d62a1df9e52ecd2258220c']
+           gate ['119bf97af3f86e74a7b906f10289cd7f', 'f553f05791d62a1df9e52ecd2258220c']  identical=True
+      c2: base ['06b5727400b7a9bac555be454951c889', '119bf97af3f86e74a7b906f10289cd7f', '342c51d74cd0c74491f92300b7b92126', '95eadccc450a923e365938bc59575bd3']
+           gate ['06b5727400b7a9bac555be454951c889', '119bf97af3f86e74a7b906f10289cd7f', '342c51d74cd0c74491f92300b7b92126', '95eadccc450a923e365938bc59575bd3']  identical=True
+      sentinel gate PASS
+[trace] w8a16 face 104.15 -> 89.71 ms/step  save 14.43 (13.86%)  gain 1.1609x
+[trace] base tiles {'<32, 32, 64, 2, 4': 195.0, '': 48.0, '<64, 32, 64, 2, 4': 65.0}
+[trace] gate tiles {'<32, 32, 64, 2, 4': 260.0, '': 48.0}
+
+[VERDICT] main gate (>= 6.0 ms/step, one direction): PASS  |  sentinels PASS  |  C=4 PASS

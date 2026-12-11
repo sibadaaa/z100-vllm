@@ -1,0 +1,23 @@
+[wp3wp4] === start 2026-11-23T08:30:14+00:00
+[wp3wp4] SPLIT=0 set; starting
+[wp3wp4] health 200 after 352s
+Nov 23 08:30:15 lyh bash[453265]: [host-serve] policy: FP 55a5d526c5f086de
+[conc=4 rep=0] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 98.146, "agg_tps_sum_streams": 102.745, "mean_tpot_ms": 38.947, "mean_stream_tps": 25.686, "mean_step_p50_ms": 141.09, "mean_tok_per_step": 3.776, "mean_ttft_ms": 7035.713, "max_decode_ms": 20394.117}
+[conc=4 rep=1] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 102.649, "agg_tps_sum_streams": 109.041, "mean_tpot_ms": 36.73, "mean_stream_tps": 27.26, "mean_step_p50_ms": 141.003, "mean_tok_per_step": 3.688, "mean_ttft_ms": 7334.94, "max_decode_ms": 19951.476}
+wrote /home/lyh/z100-vllm/runs/s119-m0/m16_tiled_ids.json
+[wp3wp4] wrote /home/lyh/z100-vllm/runs/s119-m0/m16_tiled_ids.json
+[conc=4 rep=0] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 72.086, "agg_tps_sum_streams": 78.343, "mean_tpot_ms": 51.106, "mean_stream_tps": 19.586, "mean_step_p50_ms": 139.944, "mean_tok_per_step": 2.667, "mean_ttft_ms": 6231.539, "max_decode_ms": 27317.99}
+[conc=4 rep=1] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 74.742, "agg_tps_sum_streams": 78.968, "mean_tpot_ms": 50.745, "mean_stream_tps": 19.742, "mean_step_p50_ms": 140.231, "mean_tok_per_step": 2.677, "mean_ttft_ms": 1153.56, "max_decode_ms": 27400.954}
+wrote /home/lyh/z100-vllm/runs/s119-m0/m16_tiled_text.json
+[wp3wp4] wrote /home/lyh/z100-vllm/runs/s119-m0/m16_tiled_text.json
+[wp3wp4] SPLIT unset; residual: 0
+Environment=VLLM_CACHE_ROOT=/mnt/game/vllm-cache-g2
+[wp3wp4] === WP4 round=g2a root=/mnt/game/vllm-cache-g2
+[wp3wp4] health 200 after 226s
+[wp3wp4] cold start 226s
+[conc=4 rep=0] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 124.573, "agg_tps_sum_streams": 125.021, "mean_tpot_ms": 31.996, "mean_stream_tps": 31.255, "mean_step_p50_ms": 120.882, "mean_tok_per_step": 3.894, "mean_ttft_ms": 6685.855, "max_decode_ms": 16439.231}
+[conc=4 rep=1] {"conc": 4, "n_err": 0, "n_ok": 4, "total_tokens": 2048, "agg_tps_all_live": 113.921, "agg_tps_sum_streams": 124.258, "mean_tpot_ms": 32.283, "mean_stream_tps": 31.064, "mean_step_p50_ms": 120.945, "mean_tok_per_step": 3.676, "mean_ttft_ms": 6790.823, "max_decode_ms": 17977.274}
+wrote /home/lyh/z100-vllm/runs/s119-m0/root_g2a.json
+[wp3wp4] wrote /home/lyh/z100-vllm/runs/s119-m0/root_g2a.json
+Environment=VLLM_CACHE_ROOT=/mnt/game/vllm-cache-g2
+[wp3wp4] === WP4 round=fresh root=/mnt/game/vllm-cache-g2

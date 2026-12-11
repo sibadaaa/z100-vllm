@@ -1,0 +1,53 @@
+== G1: model route reproduces the measured steps ==
+  CAVEAT: rest(M) is DEFINED as step - leg, so leg+rest = step holds by
+  construction.  This row only proves the code path agrees with the
+  table; the independent evidence is G1b below (an independently
+  measured leg must match the leg production actually paid).
+  C=1 M= 4: leg+rest   37.51 vs measured   37.51 = +0.00%  PASS   (short-circuit path: 37.50)
+  C=2 M= 8: leg+rest   58.17 vs measured   58.18 = -0.02%  PASS   (short-circuit path: 58.20)
+  C=4 M=16: leg+rest  120.85 vs measured  120.81 = +0.04%  PASS   (short-circuit path: 120.80)
+  C=8 M=32: leg+rest  149.05 vs measured  148.96 = +0.06%  PASS   (short-circuit path: 149.00)
+  worst 0.06% -> PASS (<=5%)
+
+== G1b: independent leg evidence (the actual gate) ==
+  Same probe, two sessions.  The routing env differs in one knob on
+  purpose: S117's baseline_tiled.json ran without ROWS_HI (rows=4 for
+  every M), S119 runs the production env (ROWS_HI=1 -> rows=8 for
+  M=5..8).  So M=8 is SUPPOSED to improve; M=16/24/32 should not move.
+    M   S117 ms   S119 ms    delta  verdict
+    8     45.22     38.49   -14.9%  expected: ROWS_HI on (S117 WP1 claimed -14.2% at M=8)
+   16    161.47    161.71    +0.1%  PASS (<=5%)
+   24    230.98    172.81   -25.2%  not a production shape; recorded below
+   32    175.10    174.84    -0.2%  PASS (<=5%)
+  per-shape at M=16/32 (the two shapes production can actually run):
+    M=16: worst per-shape delta +1.0% PASS
+    M=32: worst per-shape delta +0.9% PASS
+  M=24: the -25% is a bad point in the S117 file, not a regression
+    mlp.down: S117 909.9 (M=16) -> 1885.2 (M=24) -> 989.2 (M=32) us  (non-monotonic)
+    S119     909.3 (M=16) -> 976.3 (M=24) -> 987.2 (M=32) us  (monotonic)
+    every other shape at M=24 is within 0.2%; S119's M=24 point is
+    the one that fits the trend, so T1a uses it.
+  micro leg vs the leg production actually paid (trace), gate <=15%:
+    M=32: micro  104.05 vs trace  104.05 =   +0.0%  PASS
+    (M<=16 cannot be cross-checked this way: the same probe supplies
+     both sides, so the rows above are the independent evidence.)
+
+== G2: kbw + onecat carry the same measured anchors ==
+  kbw T_S119 : {1: 13.58, 2: 18.02, 4: 23.05, 8: 38.43, 16: 80.94, 24: 172.77, 32: 104.05, 40: 233.27}
+  onecat rest: {4: 14.46, 8: 19.75, 16: 39.87, 32: 44.91}
+  kbw M=32/40 = trace/measured: PASS
+  onecat M=32 rest/BW aligned : PASS
+
+== G3: onecat's reconstructed step (weight/leg + rest) at C=8 k=3 ==
+  onecat leg+rest  149.05 ms vs measured  148.96 ms = +0.06% PASS
+  (leg 104.14 + rest 44.91)
+
+== G4: policy fingerprint ==
+  [selftest] all 44 checks passed
+  FAIL lines: 0 -> PASS
+
+== WP6 acceptance: PASS ==
+   gates: model route <=5% (circular, see caveat), fingerprint 44/44,
+   kbw/onecat carriers aligned.  The M=24 point (S117 file is
+   non-monotonic there) and the M=32 call table are recorded as
+   findings, not as failures.

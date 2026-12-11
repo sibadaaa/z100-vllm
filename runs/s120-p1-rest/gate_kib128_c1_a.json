@@ -1,0 +1,56 @@
+{
+ "base": "http://127.0.0.1:8003",
+ "prompt_tok": 2048,
+ "gen": 64,
+ "prompt_file": null,
+ "prompt_mode": "ids",
+ "n_prompts": null,
+ "prompt_sha256": null,
+ "reps": 1,
+ "waves": [
+  {
+   "conc": 1,
+   "prompt_tok": 2048,
+   "prompt_mode": "ids",
+   "gen": 64,
+   "seed0": 5100,
+   "wave_wall_ms": 2836.6476640003384,
+   "streams": [
+    {
+     "seed": 5100,
+     "ttft_ms": 2136.135522996483,
+     "n_chunks": 20,
+     "tokens": 64,
+     "decode_ms": 701.1158090026584,
+     "tok_per_step": 3.3157894736842106,
+     "step_ms_p50": 36.77819799486315,
+     "step_ms_p90": 37.75478699390078,
+     "step_ms_mean": 36.90083205277149,
+     "tpot_ms": 11.128822365121561,
+     "tps": 89.8567671575084,
+     "text_md5": "6d5afea95bd1bf088019c5bb05a4c3ad",
+     "text_head": "acteristic\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t\t\"\n\t",
+     "err": null
+    }
+   ],
+   "errors": [],
+   "all_live_decode_ms": 701.1158090026584
+  }
+ ],
+ "agg": [
+  {
+   "conc": 1,
+   "n_err": 0,
+   "n_ok": 1,
+   "total_tokens": 64,
+   "agg_tps_all_live": 91.28306504889741,
+   "agg_tps_sum_streams": 89.8567671575084,
+   "mean_tpot_ms": 11.128822365121561,
+   "mean_stream_tps": 89.8567671575084,
+   "mean_step_p50_ms": 36.77819799486315,
+   "mean_tok_per_step": 3.3157894736842106,
+   "mean_ttft_ms": 2136.135522996483,
+   "max_decode_ms": 701.1158090026584
+  }
+ ]
+}

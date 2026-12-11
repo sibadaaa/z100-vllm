@@ -242,6 +242,11 @@ if TYPE_CHECKING:
     # bf16_emu_gemv dot2 route.  Not bit-identical (different accumulation
     # order); numeric gate max|delta| <= 3e-4 + the S29 logprob board.
     VLLM_DCU_FP16_GEMV_STREAM: bool = False
+    # S103 WP-D: the 1..8 token sibling of the streaming fp16 GEMV
+    # (fp16_gemv_stream_mn).  One pass over the lm_head weight serves every
+    # token of the step instead of ~three.  Same numeric contract as
+    # VLLM_DCU_FP16_GEMV_STREAM (dot2 order, max|delta| gate).
+    VLLM_DCU_FP16_GEMV_MN: bool = False
     # S53-ATTN: gfx906 decode attention inner-loop rebuild (HIP dot2) --
     # registered so the EngineCore workers inherit it (the worker env is
     # rebuilt from this registry; unregistered VLLM_* vars are dropped).
@@ -259,6 +264,40 @@ if TYPE_CHECKING:
     # faster there on small-N shapes.  Default 8 keeps the pre-S18 policy.
     VLLM_DCU_FP8_GEMV_MAX_M: int = 8
     VLLM_DCU_INT8_GEMV_MAX_M: int = 8
+    # S117 WP1: apply the VLLM_DCU_FP8_GEMV_STREAM_ROWS override only to the
+    # M <= 4 shapes it was fitted on, so M = 5..8 keeps the auto rule's wider
+    # rows=8 geometry (TP4: 43.5 -> 38.5 ms/step at M=8, bit-identical).
+    # Registered (not just read by the C++) because it changes which kernel a
+    # decode graph captures: leaving it out of ``compile_factors`` would let a
+    # cached graph from the other setting replay (S89 incident mode).
+    VLLM_DCU_FP8_GEMV_ROWS_HI: bool = False
+    # S117b WP-A: serve the W8A16 verify batch as ceil(M / 8) back-to-back GEMV
+    # launches on one weight pass each instead of one tiled GEMM.  Bit-identical
+    # to the M <= 8 fast path (same kernel, same per-row accumulation order) at
+    # the cost of one extra weight pass per slice: TP4 M=16 161.5 -> 81.2 ms
+    # (1.99x), M=24 231.0 -> 119.6 ms (1.93x).  Registered because it changes
+    # which kernels a decode graph captures (S89 cache-staleness mode).
+    VLLM_DCU_FP8_GEMV_SPLIT: bool = False
+    # Upper M the split route may claim; above it the tiled GEMM keeps serving
+    # (the split gain falls to 1.11x at M=32).
+    VLLM_DCU_FP8_GEMV_SPLIT_MAX_M: int = 16
+    # S127: on the (16, 32] M window the W8A16 tiled GEMM's auto tile rule
+    # sends every N >= 6144 call to cfg2 (BK=64, 220 VGPR = 1 CTA/CU); cfg1
+    # (BK=32, 124 VGPR = 2 CTA/CU) is 1.335x faster there on the production TP4
+    # gate_up shape (823.2 -> 616.6 us, bit-identical output).  "0" (default)
+    # keeps today's auto rule; "1" lets the gate pick cfg1 for that window.
+    # Registered because it changes which tile a captured graph contains.
+    VLLM_DCU_FP8_VERIFY_CFG: str = "0"
+    # S133 WP1 R1: per-shape M=16 route table (exact (16, N, K) match) in
+    # gfx906_fp8.py.  Only the short-K out_proj/o_proj TP4 shard (5120, 1536)
+    # is an adopted entry -- a stable two-round paired winner for one tiled
+    # W8A16 launch (1.41x-1.62x, one weight pass instead of the split's two).
+    # The tiled arm is a different accumulation order (rel-L2 ~1.1e-07 vs the
+    # split), so it carries its own quality sign-off.  "0" (default) keeps the
+    # S117b split route for every M=16 call; misses in the table also fall
+    # through to the split unchanged.  Registered because it changes which
+    # kernels a decode graph captures.
+    VLLM_DCU_FP8_M16_ROUTE: bool = False
     # Bypass the ``torch.ops.vllm.fp8_emu_mm*`` custom_op wrappers and call the
     # raw ``torch.ops._rocm_C`` kernel directly while eager.  The custom_op
     # exists only to give Dynamo a shape contract (S11k); under
@@ -1649,12 +1688,37 @@ environment_variables: dict[str, Callable[[], Any]] = {
         os.getenv("VLLM_DCU_FP16_GEMV_STREAM", "False").lower() in
         ("true", "1")
     ),
+    # S103 WP-D: 1..8 token lm_head GEMV (one weight pass per step).
+    "VLLM_DCU_FP16_GEMV_MN": lambda: (
+        os.getenv("VLLM_DCU_FP16_GEMV_MN", "False").lower() in
+        ("true", "1")
+    ),
     # gfx906 scaled-MM dispatch threshold (see the annotation on the field).
     "VLLM_DCU_FP8_GEMV_MAX_M": lambda: int(
         os.getenv("VLLM_DCU_FP8_GEMV_MAX_M", "8")
     ),
     "VLLM_DCU_INT8_GEMV_MAX_M": lambda: int(
         os.getenv("VLLM_DCU_INT8_GEMV_MAX_M", "8")
+    ),
+    # S117 WP1: M-split of the decode GEMV rows override (see the field note).
+    "VLLM_DCU_FP8_GEMV_ROWS_HI": lambda: (
+        os.getenv("VLLM_DCU_FP8_GEMV_ROWS_HI", "False").lower() in
+        ("true", "1")
+    ),
+    # S117b WP-A split-verify route (see the field notes).
+    "VLLM_DCU_FP8_GEMV_SPLIT": lambda: (
+        os.getenv("VLLM_DCU_FP8_GEMV_SPLIT", "False").lower() in ("true", "1")
+    ),
+    "VLLM_DCU_FP8_GEMV_SPLIT_MAX_M": lambda: int(
+        os.getenv("VLLM_DCU_FP8_GEMV_SPLIT_MAX_M", "16")
+    ),
+    # S127 verify-face cfg1 routing (see the field note).
+    "VLLM_DCU_FP8_VERIFY_CFG": lambda: os.getenv(
+        "VLLM_DCU_FP8_VERIFY_CFG", "0"
+    ).strip().lower(),
+    # S133 WP1 R1 per-shape M=16 route table (see the field note).
+    "VLLM_DCU_FP8_M16_ROUTE": lambda: (
+        os.getenv("VLLM_DCU_FP8_M16_ROUTE", "False").lower() in ("true", "1")
     ),
     # gfx906 fp8 emulation call-path shortcuts (see the annotations above).
     # Default OFF so both the compile-safe custom_op path and the unfused
@@ -2714,7 +2778,6 @@ def compile_factors() -> dict[str, object]:
 
         "VLLM_MAX_AUDIO_PREPROCESS_WORKERS",
         "VLLM_MAX_EMBED_DECODE_BYTES",
-        "VLLM_MAX_IMAGE_PIXELS",
         "VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES",
         "VLLM_MAX_MEDIA_REQUEST_DOWNLOAD_SIZE_MB",
         "VLLM_VIDEO_LOADER_BACKEND",

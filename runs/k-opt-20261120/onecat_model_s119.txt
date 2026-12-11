@@ -1,0 +1,82 @@
+=== Inputs and corrected legacy scenarios ===
+HBM streaming-read ceiling: 790.0 GB/s/rank
+Legacy FP8 normalization: 7.2500 GB/rank
+Measured checkpoint normalization: 7.7225 GB/rank
+NVFP4 proportional estimate: 4.0781 GB/rank; ideal 27B+group16-scale floor: 3.7969 GB/rank
+Survival-form acceptance: k2=2.718000, k3=3.293000, k4=3.979000 token/request/round
+k=2 M=24: S119 TP4 BW=35.2000 GB/s, weight=172.7756 ms, rest=42.3900 ms (interp), step=215.17 ms, agg=101.06 tok/s
+    legacy caliber (1CAT 7.25 GB + two-anchor rest): BW=74.34 GB/s, step=150.71 ms, agg=144.28 tok/s
+k=3 M=32: S119 TP4 BW=58.4000 GB/s, weight=104.1387 ms, rest=44.9100 ms, step=149.05 ms, agg=176.75 tok/s
+    legacy caliber (1CAT 7.25 GB + two-anchor rest): BW=70.09 GB/s, step=168.38 ms, agg=156.45 tok/s
+Legacy c=1 k=4: {"c": 1, "k": 4, "M": 5, "tokens_per_request_step": 3.979, "step_ms": 41.3977, "aggregate_tok_s": 96.12, "per_request_tok_s": 96.12}
+
+=== Checkpoint-byte sensitivity (same BW/rest scenarios) ===
+k=2: {"c": 8, "k": 2, "M": 24, "tokens_per_request_step": 2.718, "step_ms": 156.9847, "aggregate_tok_s": 138.51, "per_request_tok_s": 17.31}
+k=3: {"c": 8, "k": 3, "M": 32, "tokens_per_request_step": 3.293, "step_ms": 175.0368, "aggregate_tok_s": 150.51, "per_request_tok_s": 18.81}
+
+=== Required round time ===
+target= 500 legacy scenario c=8 k=2        M=24 step<= 43.488 ms
+target= 500 legacy scenario c=8 k=3        M=32 step<= 52.688 ms
+target= 500 TP2 measured-acceptance k=4    M=40 step<= 63.664 ms
+target= 500 1Cat normalized MTP4           M=40 step<= 60.800 ms
+target= 500 1Cat normalized DFlash2        M=64 step<= 94.400 ms
+target=1264 legacy scenario c=8 k=2        M=24 step<= 17.203 ms
+target=1264 legacy scenario c=8 k=3        M=32 step<= 20.842 ms
+target=1264 TP2 measured-acceptance k=4    M=40 step<= 25.184 ms
+target=1264 1Cat normalized MTP4           M=40 step<= 24.051 ms
+target=1264 1Cat normalized DFlash2        M=64 step<= 37.342 ms
+target=1408 legacy scenario c=8 k=2        M=24 step<= 15.443 ms
+target=1408 legacy scenario c=8 k=3        M=32 step<= 18.710 ms
+target=1408 TP2 measured-acceptance k=4    M=40 step<= 22.608 ms
+target=1408 1Cat normalized MTP4           M=40 step<= 21.591 ms
+target=1408 1Cat normalized DFlash2        M=64 step<= 33.523 ms
+target=2000 legacy scenario c=8 k=2        M=24 step<= 10.872 ms
+target=2000 legacy scenario c=8 k=3        M=32 step<= 13.172 ms
+target=2000 TP2 measured-acceptance k=4    M=40 step<= 15.916 ms
+target=2000 1Cat normalized MTP4           M=40 step<= 15.200 ms
+target=2000 1Cat normalized DFlash2        M=64 step<= 23.600 ms
+Single-request 200 tok/s:
+  TP2 measured-acceptance k=4    step<=19.895 ms
+  1Cat normalized MTP4           step<=19.000 ms
+
+=== Necessary rest budgets at the measured HBM ceiling ===
+legacy scenario c=8 k=2        FP8   rest<= 1.695 ms (legacy rest 42.390 ms)
+legacy scenario c=8 k=2        NVFP4 rest<= 5.710 ms (legacy rest 42.390 ms)
+legacy scenario c=8 k=3        FP8   rest<= 3.995 ms (legacy rest 44.910 ms)
+legacy scenario c=8 k=3        NVFP4 rest<= 8.010 ms (legacy rest 44.910 ms)
+TP2 measured-acceptance k=4    FP8   rest<= 6.739 ms (legacy rest 44.910 ms)
+TP2 measured-acceptance k=4    NVFP4 rest<=10.754 ms (legacy rest 44.910 ms)
+1Cat normalized MTP4           FP8   rest<= 6.023 ms (legacy rest 44.910 ms)
+1Cat normalized MTP4           NVFP4 rest<=10.038 ms (legacy rest 44.910 ms)
+1Cat normalized DFlash2        FP8   rest<=14.423 ms (legacy rest 44.910 ms)
+1Cat normalized DFlash2        NVFP4 rest<=18.438 ms (legacy rest 44.910 ms)
+
+=== Isolated levers at c=8, k=3 ===
+current                          177.58 tok/s
+NVFP4 bytes only                 255.53 tok/s
+FP8 kernel at HBM only           487.07 tok/s
+NVFP4 kernel at HBM only         526.12 tok/s
+rest=5ms only                    242.93 tok/s
+FP8 HBM + rest=5ms              1858.19 tok/s
+NVFP4 HBM + rest=5ms            2592.36 tok/s
+
+=== Combined ideal HBM + rest=5ms scenarios ===
+legacy scenario c=8 k=2        FP8   step=14.177 ms agg= 1533.73 tok/s
+legacy scenario c=8 k=2        NVFP4 step=10.162 ms agg= 2139.70 tok/s
+legacy scenario c=8 k=3        FP8   step=14.177 ms agg= 1858.19 tok/s
+legacy scenario c=8 k=3        NVFP4 step=10.162 ms agg= 2592.36 tok/s
+TP2 measured-acceptance k=4    FP8   step=14.177 ms agg= 2245.29 tok/s
+TP2 measured-acceptance k=4    NVFP4 step=10.162 ms agg= 3132.40 tok/s
+1Cat normalized MTP4           FP8   step=14.177 ms agg= 2144.29 tok/s
+1Cat normalized MTP4           NVFP4 step=10.162 ms agg= 2991.48 tok/s
+1Cat normalized DFlash2        FP8   step=14.177 ms agg= 3329.29 tok/s
+1Cat normalized DFlash2        NVFP4 step=10.162 ms agg= 4644.67 tok/s
+
+=== 1Cat measured all-live anchor and quantization ablation ===
+PR #1524 all-live anchor: 1408.18 tok/s, 22.25 ms/round, implied tokens/request/round=3.9165
+MTP4    c=1: NVFP4 throughput gain=15.21%
+MTP4    c=8: NVFP4 throughput gain=2.33%
+DFlash2 c=1: NVFP4 throughput gain=17.99%
+DFlash2 c=8: NVFP4 throughput gain=9.18%
+
+Wrote runs/k-opt-20261120/onecat_model_s119.json

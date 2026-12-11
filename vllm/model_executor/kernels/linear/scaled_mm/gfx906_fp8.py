@@ -52,8 +52,8 @@ from vllm.logger import init_logger
 from vllm.platforms import current_platform
 from vllm.platforms.rocm import on_gfx906
 
-from .gfx906_common import gfx906_emu_enabled
 from .BlockScaledMMLinearKernel import Fp8BlockScaledMMLinearKernel
+from .gfx906_common import gfx906_emu_enabled
 from .ScaledMMLinearKernel import (
     FP8ScaledMMLinearKernel,
     FP8ScaledMMLinearLayerConfig,
@@ -82,6 +82,53 @@ logger = init_logger(__name__)
 # threshold inside the kernel (which clamps the same variable).
 _GEMV_MS_MAX = 8
 _GEMV_MAX_M = min(max(envs.VLLM_DCU_FP8_GEMV_MAX_M, 0), _GEMV_MS_MAX)
+# S117b WP-A: serve the 8 < M <= _SPLIT_MAX_M W8A16 calls as ceil(M / chunk)
+# back-to-back GEMV launches on the same weight instead of one tiled GEMM.
+#
+# The tiled GEMM is M-flat but grid-starved on the TP4 shards (S117 WP0 §3:
+# its time is (K / 128) * 6.8 us and independent of N, i.e. 40 serial K steps
+# with 2-16 blocks).  Splitting the batch into M <= kMsMax GEMV calls reuses
+# the shipped fast kernel unchanged, so each slice is bit-identical to the M<=8
+# path (no new accumulation order, no sign-off) at the cost of one extra weight
+# pass per slice: S117 measured 161.5 -> 81.2 ms at M=16 (1.99x) and 231.0 ->
+# 119.6 ms at M=24 (1.93x) on the 7-shape TP4 blend.
+#
+# Default off; the M <= _GEMV_MAX_M path is untouched in either setting.
+_SPLIT_ENABLED = envs.VLLM_DCU_FP8_GEMV_SPLIT
+_SPLIT_MAX_M = max(envs.VLLM_DCU_FP8_GEMV_SPLIT_MAX_M, 0)
+# S132 D1-A1: hand the exact M=16 call to the kernel as ONE launch (the .cu
+# gate `VLLM_DCU_FP8_GEMV_MS16` decides whether that launch runs the
+# single-pass kernel or the python-visible fallback).  When on, the python
+# side stops slicing M=16 into two M=8 calls and passes the whole batch
+# through; the kernel-side gate must be on for the single-pass arm to engage,
+# so both switches default off and the route only changes when both are set.
+# The single-pass kernel is bit-identical to the two-launch split (same
+# per-row dot2 chain and scale order), so this is routing, not re-math.
+_MS16_SINGLEPASS = os.environ.get("FP8_M16_SINGLEPASS", "0").strip().lower() in (
+    "1", "true", "on")
+# S133 WP1 R1: per-shape route table for the exact M=16 verify batch.  WP1
+# measured every production TP4 (N, K) with both arms in the same round twice
+# (runs/s133-fp8-m16-shape-routing/route_micro.json + route_micro_repeat.json):
+# only the short-K (5120, 1536) out_proj/o_proj shard is a stable paired winner
+# for ONE tiled W8A16 call (1.41x-1.62x, one weight pass instead of the split's
+# two); down_proj flipped between rounds and stays split per the tie rule.
+# The table is exact-match on (M, N, K): no near-shape extrapolation, no
+# service-time autotune; a miss falls through to the S117b split unchanged.
+# The tiled arm is a different accumulation order (rel-L2 ~1.1e-07 vs split,
+# dispatch evidence in dispatch_evidence.json), so it carries its own quality
+# sign-off and must not reuse the split's bitwise exemption.
+_M16_ROUTE_ENABLED = os.environ.get(
+    "VLLM_DCU_FP8_M16_ROUTE", "0").strip().lower() in ("1", "true", "on")
+_M16_ROUTE_TABLE: dict[tuple[int, int, int], str] = {
+    (16, 5120, 1536): "tiled",  # out_proj/o_proj TP4 shard (WP1 paired win)
+}
+# S133 R2: pass the exact M=16 batch through as ONE call so the kernel-side
+# VLLM_DCU_FP8_GEMV_MS16_S512 gate can pick the slice512/depth1 arm (WP2
+# re-verified the probe direction in this build; not bitwise with the split
+# -- own numeric gate + quality sign-off).  Independent of FP8_M16_SINGLEPASS
+# (S132 A1, stays 0); when both are set the kernel prefers the slice512 arm.
+_MS16_S512 = os.environ.get(
+    "VLLM_DCU_FP8_GEMV_MS16_S512", "0").strip().lower() in ("1", "true", "on")
 # GEMV threads per block: tuned value from the INT8 sdot4 project (power of two).
 _GEMV_THREADS = 64
 # Activation absmax floor passed to the fused quant+GEMM entry.  Must equal
@@ -109,6 +156,30 @@ _PREFILL_CFG_ENV = "VLLM_DCU_FP8_PREFILL_CFG"
 # path must not pay a getenv per call (the W8A16 route used to read it on every
 # layer of every step, including decode where the value is unused).
 _PREFILL_CFG_RAW = os.environ.get(_PREFILL_CFG_ENV, "0").strip().lower()
+
+# S127: verify-face tile routing on the (16, 32] M window.
+#
+# The cfg-0 auto rule in `w8a16_cfg` sends every N >= 6144 call to cfg2
+# (BK=64, 32x64, 256 threads).  Its 220 VGPR puts one CTA on a CU
+# (256 * 220 = 56320 > 65536 / 2), while cfg1 (BK=32) needs 124 and fits two.
+# The production TP4 gate_up shard (8704:5120, verify M=32) runs 136 CTAs:
+# with one resident that is 3 waves instead of 2.  S126 measured 823.2 ->
+# 616.6 us (1.335x, 9 interleaved rounds, spread 0.3%) and `torch.equal` on
+# every tile x auto, i.e. the BK change folds scales on the same block_k=128
+# window and keeps the fp32 accumulation order -- no sign-off surface.
+#
+# Refusal-style gate (same shape as the kernel-side selectors): only the
+# (16, 32] window, only block_k == 128, only K on the 128 grid, and only
+# N >= 6144 (below it the auto rule already picks cfg1, so returning 0 keeps
+# the call on exactly today's path).  Default off, and it never overrides an
+# explicit VLLM_DCU_FP8_PREFILL_CFG tile: the caller only consults it when the
+# prefill knob resolved to cfg 0 (auto).
+_VERIFY_CFG_ENV = "VLLM_DCU_FP8_VERIFY_CFG"
+_VERIFY_CFG_RAW = os.environ.get(_VERIFY_CFG_ENV, "0").strip().lower()
+_VERIFY_CFG_ON = _VERIFY_CFG_RAW in ("1", "true", "on", "auto")
+_VERIFY_MIN_M = 16
+_VERIFY_MAX_M = 32
+_VERIFY_MIN_N = 6144
 
 
 # ---------------------------------------------------------------------------
@@ -268,6 +339,40 @@ def _prefill_cfg(M: int, N: int) -> int:
             return 10
         return 5
     return int(raw)
+
+
+def _verify_cfg(M: int, N: int, K: int, block_k: int) -> int:
+    """S127 verify-face tile override for the (16, 32] M window.
+
+    Returns cfg 1 (BK=32, 32x64) only when all of the gate's conditions hold;
+    otherwise 0, meaning "keep the caller's cfg" (the auto rule, or an explicit
+    ``VLLM_DCU_FP8_PREFILL_CFG`` tile -- the caller decides whether to ask).
+
+    The window exists because the tiled W8A16 GEMM starts at M = 16 and the
+    production verify batch tops out at M = 32 (TP4, MAX_SEQS=8, MTP k=3 ->
+    capture rounds the verify rows up to 32); N >= 6144 is exactly where the
+    kernel's auto rule leaves cfg1, so no other shape changes tile.
+
+    Args:
+        M: Token count of the call.
+        N: Output width (``w.shape[0]``).
+        K: Reduction length (``a.shape[1]``).
+        block_k: Weight block columns.
+
+    Returns:
+        1 to route to cfg1, or 0 to leave the caller's tile untouched.
+
+    """
+    if not _VERIFY_CFG_ON:
+        return 0
+    if not (_VERIFY_MIN_M < M <= _VERIFY_MAX_M):
+        return 0
+    if block_k != 128 or K % 128 != 0:
+        return 0
+    if N < _VERIFY_MIN_N:
+        return 0
+    return 1
+
 
 _FP8_EMU_MM_OP = "vllm::fp8_emu_mm"
 
@@ -504,6 +609,25 @@ def _fp8_emu_mm_block_impl(
     )
 
 
+def _split_eligible(a: torch.Tensor) -> bool:
+    """Whether this call takes the S117b split-verify route (runtime M branch).
+
+    Args:
+        a: Activations, ``[M, K]`` float16.
+
+    Returns:
+        True when the split route is on and ``M`` is inside its window.
+
+    """
+    return (
+        _SPLIT_ENABLED
+        and _GEMV_MS_MAX > 0
+        and a.shape[0] <= _SPLIT_MAX_M
+        and a.shape[1] % 8 == 0
+        and a.is_contiguous()
+    )
+
+
 def _fp8_emu_mm_block_w8a16_impl(
     a: torch.Tensor,
     w: torch.Tensor,
@@ -519,10 +643,22 @@ def _fp8_emu_mm_block_w8a16_impl(
     """Issue the W8A16 block-scaled kernel for one ``[M, K] x [N, K]`` call.
 
     ``a`` is fp16 and is *not* quantized; there is no activation scale.  The
-    M branch (decode GEMV/stream vs tiled GEMM) stays inside the opaque body so
-    Dynamo never sees a symbolic-M branch (S11k); the decode arm always passes
-    cfg 0 (the kernel's auto rule picks the exact-M decode tile), so a prefill
-    tile chosen for a large-M layer can never leak into a decode call.
+    M branch (decode GEMV/stream vs tiled GEMM, plus the S117b split route)
+    stays inside the opaque body so Dynamo never sees a symbolic-M branch (S11k); the
+    decode arm always passes cfg 0 (the kernel's auto rule picks the exact-M
+    decode tile), so a prefill tile chosen for a large-M layer can never leak
+    into a decode call.
+
+    S132 D1-A1: when ``FP8_M16_SINGLEPASS`` is on and the kernel-side
+    ``VLLM_DCU_FP8_GEMV_MS16`` gate is also on, the exact M=16 call skips the
+    python split and runs as one launch (bit-identical output).  The kernel's
+    own gate rejects it back to the tiled/stream routes if the .so predates
+    the arm or the shape gate fails, so this route never changes numerics.
+
+    S133 WP1 R1: with ``VLLM_DCU_FP8_M16_ROUTE`` on, an exact
+    ``(M=16, N, K)`` hit in the measured route table takes ONE tiled launch
+    instead of the two-launch split (stable paired winner on the short-K
+    out_proj/o_proj shard only); misses keep the split route unchanged.
 
     Args:
         a: Activations, ``[M, K]`` float16, contiguous.
@@ -532,7 +668,9 @@ def _fp8_emu_mm_block_w8a16_impl(
         bias: Optional ``[N]`` bias in ``out_dtype``.
         out_dtype: Output dtype.
         nthreads: Decode GEMV launch width.
-        cfg: Tile selector for the M > GEMV-max arm; 0 = the kernel's auto rule.
+        cfg: Tile selector for the M > GEMV-max arm; 0 = the kernel's auto rule
+            (which the S127 verify gate may refine to cfg1 on the (16, 32]
+            window; a non-zero tile is passed through untouched).
         block_n: Weight block rows.
         block_k: Weight block columns.
 
@@ -544,6 +682,48 @@ def _fp8_emu_mm_block_w8a16_impl(
         return torch.ops._rocm_C.fp8_emu_gemm_block_w8a16(
             a, w, w_s, lut, bias, out_dtype, nthreads, 0, block_n, block_k
         )
+    if (
+        _M16_ROUTE_ENABLED
+        and a.shape[0] == 16
+        and (16, w.shape[0], a.shape[1]) in _M16_ROUTE_TABLE
+        and a.is_contiguous()
+        and a.shape[1] % 8 == 0
+        and hasattr(torch.ops._rocm_C, "fp8_emu_gemm_block_w8a16")
+    ):
+        # S133 R1 routed shape: one tiled W8A16 launch (cfg 0, the kernel's
+        # auto rule -- the S127 verify gate cannot retile this shape since its
+        # N < 6144 window excludes it).  Exact (M, N, K) hit only; anything
+        # else keeps today's dispatch below.
+        return torch.ops._rocm_C.fp8_emu_gemm_block_w8a16(
+            a, w, w_s, lut, bias, out_dtype, nthreads, 0, block_n, block_k
+        )
+    if (
+        (_MS16_SINGLEPASS or _MS16_S512)
+        and a.shape[0] == 16
+        and a.shape[1] % 8 == 0
+        and a.is_contiguous()
+        and hasattr(torch.ops._rocm_C, "fp8_emu_gemm_block_w8a16")
+    ):
+        # One launch for the whole M=16 batch.  The kernel-side
+        # VLLM_DCU_FP8_GEMV_MS16 gate picks the single-pass arm; when that env
+        # is off the same call lands on the production tiled/stream dispatch,
+        # so flipping only this switch is safe to A/B.
+        return torch.ops._rocm_C.fp8_emu_gemm_block_w8a16(
+            a, w, w_s, lut, bias, out_dtype, nthreads, 0, block_n, block_k
+        )
+    if _split_eligible(a):
+        parts = [
+            torch.ops._rocm_C.fp8_emu_gemm_block_w8a16(
+                a[s0:s0 + _GEMV_MS_MAX], w, w_s, lut, bias, out_dtype,
+                nthreads, 0, block_n, block_k,
+            )
+            for s0 in range(0, a.shape[0], _GEMV_MS_MAX)
+        ]
+        return torch.cat(parts, dim=0) if len(parts) > 1 else parts[0]
+    if cfg == 0:
+        # S127: only the auto rule is refined; an explicit prefill tile keeps
+        # its meaning (the knob is the operator's, the gate is ours).
+        cfg = _verify_cfg(a.shape[0], w.shape[0], a.shape[1], block_k) or cfg
     return torch.ops._rocm_C.fp8_emu_gemm_block_w8a16(
         a, w, w_s, lut, bias, out_dtype, nthreads, cfg, block_n, block_k
     )

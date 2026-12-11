@@ -1,0 +1,41 @@
+{
+ "s127base": {
+  "path": "/home/lyh/z100-vllm/docs/perf/data/s127/prof/s127base_rank0.1795703294096790337.pt.trace.json.gz",
+  "steps": 8,
+  "face_ms_per_step": 104.14538224999997,
+  "by": {
+   "<32, 32, 64, 2, 4": {
+    "n": 1560,
+    "mean_us": 255.11237564102564,
+    "total_ms_per_step": 49.74691324999993
+   },
+   "": {
+    "n": 384,
+    "mean_us": 4.932328125000001,
+    "total_ms_per_step": 0.23675174999999957
+   },
+   "<64, 32, 64, 2, 4": {
+    "n": 520,
+    "mean_us": 833.2571884615385,
+    "total_ms_per_step": 54.16171725000004
+   }
+  }
+ },
+ "s127gate": {
+  "path": "/home/lyh/z100-vllm/docs/perf/data/s127/prof/s127gate_rank0.1795704767379916399.pt.trace.json.gz",
+  "steps": 8,
+  "face_ms_per_step": 89.71372199999993,
+  "by": {
+   "<32, 32, 64, 2, 4": {
+    "n": 2080,
+    "mean_us": 344.14773173076924,
+    "total_ms_per_step": 89.47841024999994
+   },
+   "": {
+    "n": 384,
+    "mean_us": 4.902328125,
+    "total_ms_per_step": 0.23531174999999963
+   }
+  }
+ }
+}

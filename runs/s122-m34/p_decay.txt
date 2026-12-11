@@ -1,0 +1,28 @@
+== per-position acceptance decay, C=8, ids face (measured) ==
+  arm    k     p1     p2     p3     p4  p2/p1  p3/p2  p4/p3      A  A/cap
+  k2     2  0.850  0.752      -      -  0.885      -      -  2.602  0.867
+  k2b    2  0.826  0.727      -      -  0.880      -      -  2.553  0.851
+  k3     3  0.891  0.811  0.742      -  0.910  0.915      -  3.444  0.861
+  k3b    3  0.898  0.845  0.726      -  0.941  0.859      -  3.469  0.867
+  k4     4  0.926  0.890  0.852  0.766  0.960  0.958  0.899  4.433  0.887
+  k4s20  4  0.890  0.776  0.632  0.553  0.871  0.814  0.875  3.851  0.770
+
+  design's extrapolation (imported from kopt.py so the model is the real one, not a paraphrase):
+    kopt P_MEAS: k=3 [0.914, 0.741, 0.638] -> A=3.023;  k=4 [0.918, 0.776, 0.673, 0.612] -> A=3.403  (ratio 1.126)
+    kopt's table is the TP2 measurement set; the design's '3.293 -> 3.979 (+21%)'
+    comes from its survival-probability recomputation (1CAT §2.1), not from this table.
+    measured A(3) = 3.469, A(4) = 3.851 (ratio 1.110)
+    measured p_i(k=4) = [0.89, 0.776, 0.632, 0.553]
+    kopt   p_i(k=4) = [0.918, 0.776, 0.673, 0.612]
+    per-grade decay: measured [0.871, 0.814, 0.875] vs model [0.845, 0.867, 0.909]
+    -> the DECAY SHAPE is close; the LEVEL is not.  kopt's absolute positions are
+       measured/kopt = 0.97x/1.00x/0.94x/0.90x (kopt's levels are TP2-era), so its A(4) is -12% vs the measurement.
+       The design therefore UNDER-estimated A(4); the verdict against k=4 cannot rest on acceptance.
+
+== implied weight leg of the measured k=4/C=8 step ==
+  measured step(M=40, tiled)      237.86 ms
+  minus rest(32) (S121)            38.19 ms
+  = implied leg                   199.67 ms ->  30.5 GB/s
+  S119 M=40 per-call microbench   233.27 ms ->  26.1 GB/s
+  ratio microbench/measured         1.17x  (S119 T1f found 1.68x at M=32, i.e. the same per-call-model over-count)
+  implication: the tiled M=40 route is REALLY 30.5 GB/s, not 26.1 -- and it is still 4.25x the step the 500 gate allows at A=3.5.

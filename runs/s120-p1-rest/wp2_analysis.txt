@@ -1,0 +1,39 @@
+shape N=62080 K=5120  weight 0.6357 GB
+DRAM floor (one pass): 0.806 ms
+fp16 peak here: 18.2 TFLOP/s -> the compute time by M:
+  M= 1:     0.64 GFLOP ->  0.035 ms at peak,   0.25 TFLOP/s needed for 2.5 ms
+  M= 8:     5.09 GFLOP ->  0.279 ms at peak,   2.03 TFLOP/s needed for 2.5 ms
+  M=16:    10.17 GFLOP ->  0.559 ms at peak,   4.07 TFLOP/s needed for 2.5 ms
+  M=32:    20.34 GFLOP ->  1.118 ms at peak,   8.14 TFLOP/s needed for 2.5 ms
+
+== measured points: what bound are they on? ==
+   M     path      ms    GB/s  TFLOP/s  %peak  vs DRAM floor
+   1  rocblas   4.533   140.2     0.14   0.8%          5.63x
+   1     gemv   0.809   785.5     0.79   4.3%          1.00x
+   2  rocblas   4.533   140.3     0.28   1.5%          5.63x
+   2     gemv   0.832   764.3     1.53   8.4%          1.03x
+   4  rocblas   4.535   140.2     0.56   3.1%          5.63x
+   4     gemv   0.961   661.6     2.65  14.5%          1.19x
+   8  rocblas   4.540   140.0     1.12   6.2%          5.64x
+   8     gemv   1.518   418.8     3.35  18.4%          1.88x
+  16  rocblas   4.543   139.9     2.24  12.3%          5.64x
+  32  rocblas   4.543   139.9     4.48  24.6%          5.64x
+
+== the two competing explanations, tested ==
+  rocBLAS M=1 4.533 ms vs M=32 4.543 ms: the time is FLAT in M (1.002x)
+  a bandwidth-bound pass would need 32x the traffic at M=32 and would scale; it does not
+  -> rocBLAS is already compute-bound at 4.5 ms (4.48 TFLOP/s),
+     so '139.5 GB/s' is a *consequence* of the compute bound, not spare bandwidth
+
+  the streaming GEMV: M=1 0.809 ms (DRAM-bound, 786 GB/s), M=8 1.518 ms
+  same kernel: 8x the M costs 1.88x the time -> the per-row A-side dot work is what grows, not the weight traffic
+  marginal cost per extra M row: 101.2 us
+  if that slope held, M=32 would cost 3.95 ms (rocBLAS: 4.54) -> extending the M slots alone is not a win
+
+  to reach 2.5 ms at M=32 the kernel needs 8.1 TFLOP/s = 45% of peak; rocBLAS is at 25%
+
+== what the design actually needs, restated ==
+  the pass is one weight read (0.636 GB) + 20.3 GFLOP;
+  DRAM floor 0.81 ms, compute floor at peak 1.12 ms
+  so the only way to a big win is to raise FLOP/s, i.e. a real M-tiled GEMM;
+  'one weight read' is already what rocBLAS does at this shape.

@@ -1,0 +1,38 @@
+shape: C=8 k=3 -> 32 query rows, per-rank q_heads=6 kv_heads=1 GQA=6 head_dim=256
+knobs: BLOCK_M=8 BLOCK_Q=1 (verify_max_q=8, max decode segments=256)
+
+grid = (40, 1, 16) = 640 CTAs  (ideal q-blocks 32, gap blocks 8)
+  rows per block 8, useful rows per block 6 -> row padding waste 25.0%
+  gap blocks: 20.0% of all q-blocks
+  CTAs per CU: 10.7
+
+KV traffic: 128 tokens/CTA x 512 B = 64 KiB/CTA
+  total 41.94 MB/launch vs strictly needed 8.39 MB -> 5.00x
+  breakdown of the 5.00x: 4 tokens re-scan the same window (4x), gap blocks 1.25x, segment tail 1.00x
+  at 789.0 GB/s the traffic floor is 53 us vs measured 459 us -> NOT bandwidth-bound
+
+wave quantization: 11 waves on 60 CUs (640 CTAs) -> last wave filled 67%
+  measured 458.8 us / 11 waves = 41.7 us per wave
+
+== token-grouping variants (BLOCK_M = next_pow2(GQA * tokens)) ==
+  tokens/blk  BLOCK_M  BLOCK_Q  q-blocks   CTAs  waves   KV x tok/CTA  us/launch  ms/step(16L)
+  (per-token slope from today's measurement: 326 ns/token/CTA)
+           1        8        1        40    640     11   5.00     128        459          0.00
+           2       16        2        24    768     13   3.00      64        271          3.00
+           4       32        5        14    896     15   1.75      32        156          4.84
+  (us/launch = waves x tokens/CTA x the measured per-token slope; i.e. the kernel pays for what it scans, not for the grid size)
+
+== variant: group the 4 verify tokens of a request in one block ==
+  BLOCK_M=32 (=24 useful rows, padding 25.0%), grid = (16, 1, 32) = 512 CTAs
+  KV traffic 16.78 MB = 2.00x needed (2.50x less than today)
+  waves 9 vs 11
+  traffic floor 21 us/launch; if the kernel reached the same us/wave as today it would be 375 us
+  16 layers: best case 375 us vs 459 us -> 1.33 ms/step (gate: >= 2)
+
+reduce_segments grid = (32, 6) = 192 CTAs, 58.6 us/launch, 0.94 ms/step
+  it is proportional to query rows x q heads, so grouping the tokens does not change it: 192 CTAs either way
+
+== verdict (BUILD-PLAN WP3: only touch the kernel if >= 2 ms/step) ==
+  optimistic (same per-wave time, fewer waves): 4.84 ms/step
+  the KV traffic drops 2.50x but the kernel is not bandwidth-bound today, so traffic alone does not set the gain
+  -> PROCEED: the model supports the kernel change

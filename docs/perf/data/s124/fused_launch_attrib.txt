@@ -1,0 +1,27 @@
+CU count (measured, hipDeviceProperties) = 60
+launch overhead THREADS=128: 4 launches 0.0073 ms, 1 launch 0.0023 ms, delta 0.0050 ms
+launch overhead THREADS=256: 4 launches 0.0071 ms, 1 launch 0.0022 ms, delta 0.0049 ms
+THREADS=128 mode=0 rows=4096/1024/1024/4096 waves(separate tail)=69/18/18/69 waves(fused)=171
+   separate : 0.1373 ms  (611 GB/s)
+   fused    : 0.1066 ms  (787 GB/s)   1.29x
+
+THREADS=128 mode=1 rows=4080/1020/1020/4080 waves(separate tail)=68/17/17/68 waves(fused)=170
+   separate : 0.1369 ms  (610 GB/s)
+   fused    : 0.1062 ms  (787 GB/s)   1.29x
+
+THREADS=128 mode=2 rows=2560/2560/2560/2560 waves(separate tail)=43/43/43/43 waves(fused)=171
+   separate : 0.1444 ms  (581 GB/s)
+   fused    : 0.1066 ms  (787 GB/s)   1.36x
+
+THREADS=256 mode=0 rows=4096/1024/1024/4096 waves(separate tail)=69/18/18/69 waves(fused)=171
+   separate : 0.1241 ms  (676 GB/s)
+   fused    : 0.1054 ms  (796 GB/s)   1.18x
+
+THREADS=256 mode=1 rows=4080/1020/1020/4080 waves(separate tail)=68/17/17/68 waves(fused)=170
+   separate : 0.1247 ms  (670 GB/s)
+   fused    : 0.1049 ms  (796 GB/s)   1.19x
+
+THREADS=256 mode=2 rows=2560/2560/2560/2560 waves(separate tail)=43/43/43/43 waves(fused)=171
+   separate : 0.1241 ms  (676 GB/s)
+   fused    : 0.1051 ms  (798 GB/s)   1.18x
+

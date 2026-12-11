@@ -236,6 +236,15 @@ KNOBS: list[dict] = [
         note="mapped to kernel route 0/1/2 at layers/utils.py:558",
     ),
     dict(
+        name="VLLM_DCU_BF16_GEMV_EXACTM",
+        kind="cxx_int",
+        default=1,
+        src="csrc/rocm/bf16_emu_gemv.cu:277",
+        post="bf16_exactm",
+        note="S124: 1 (default) = exact-M uint4 bf16 GEMV instances when the "
+             "shape gate passes, 0 = pre-S124 MS-slot dword kernels",
+    ),
+    dict(
         name="VLLM_DCU_FP8_GEMV_MAX_M",
         kind="int",
         default=8,
@@ -316,7 +325,7 @@ KNOBS: list[dict] = [
         name="VLLM_DCU_PREFILL_INT8_PC",
         kind="bool",
         default=False,
-        src="scaled_mm/gfx906_fp8.py:_INT8_PC_ENABLED",
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_fp8.py:144",
         envs=False,
         note="int8 prefill arm; default off, production env turns it on",
     ),
@@ -324,7 +333,7 @@ KNOBS: list[dict] = [
         name="VLLM_DCU_PREFILL_INT8_PC_MIN_M",
         kind="int_e",
         default=2048,
-        src="scaled_mm/gfx906_fp8.py:_INT8_PC_MIN_M",
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_fp8.py:146",
         envs=False,
         note="token threshold; decode (M<=12) never reaches it",
     ),
@@ -373,7 +382,9 @@ KNOBS: list[dict] = [
         default="",
         src="vllm/model_executor/layers/utils.py:554",
         post="smallm",
-        note="rocblas/1/true/yes/on opts small-M GEMMs into rocBLAS",
+        note="off/rocblas/rocblas-n4k; n4k keeps rocBLAS only for "
+             "n>=4 and m<=4096 (M=16 lm_head falls back to Triton); "
+             "unknown modes are refused by the consumer",
     ),
     dict(
         name="VLLM_DCU_FP8_PREFILL_CFG",
@@ -406,6 +417,103 @@ KNOBS: list[dict] = [
         src="csrc/rocm/fp8_emu_gemm.cu:924",
         post="gemv_stream_rows",
         note="rows/block override for the slice stream kernel; 0=auto",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_ROWS_HI",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:3011",
+        post="cxx_flag",
+        note="S117 WP1: apply GEMV_STREAM_ROWS only to M<=4; M=5..8 uses the "
+             "auto rows=8 geometry (bit-identical, -14% at M=8)",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_CPB_SHIFT",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:745",
+        post="cxx_flag",
+        note="S115 WP-A: cpb==8 shift specialisation of the GEMV hot paths "
+             "(bit-identical; kernel M=4 +3.12%)",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_SPLIT",
+        kind="bool",
+        default=False,
+        src="vllm/envs.py:280",
+        envs=True,
+        note="S117b WP-A: 8 < M <= SPLIT_MAX_M served as ceil(M/8) back-to-back "
+             "GEMV calls on the same weight (bit-identical to the M<=8 fast "
+             "path; TP4 M=16 1.99x, M=12 2.25x on the 7-shape blend)",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_MS16",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:2608",
+        post="cxx_flag",
+        note="S132 D1-A1: exact M=16 single-pass W8A16 stream arm (two 8-row "
+             "groups share one W chunk read/LUT widen; bit-identical to the "
+             "two-launch split); python side also needs FP8_M16_SINGLEPASS=1",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_MS16_CH4",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:2624",
+        post="cxx_flag",
+        note="S132 D1-A2: CH=4 independent dot2 chains inside the MS16 "
+             "single-pass kernel (NOT bitwise; own quality sign-off required)",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_MS16_S512",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu",
+        post="cxx_flag",
+        note="S133 R2: exact M=16 single-pass arm with SLICE=512 (16 KiB A "
+             "window, uint2 W reads, 4-dot2 MAC chains; WP2 probe re-verified "
+             "148.3 vs 115.9 GB/s probe basis in this build).  NOT bitwise "
+             "with the split or A1 -- own numeric gate + quality sign-off.  "
+             "Python side reads the same env to pass M=16 as one call",
+    ),
+    dict(
+        name="FP8_M16_SINGLEPASS",
+        kind="bool",
+        default=False,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_fp8.py:107",
+        params={"mode": "in_set", "accept": "1,true,on"},
+        note="S132 D1-A1 python route: pass the exact M=16 batch as ONE call "
+             "instead of slicing into two M=8 launches; bit-identical routing",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_M16_ROUTE",
+        kind="bool",
+        default=False,
+        src="vllm/envs.py",
+        envs=True,
+        note="S133 WP1 R1: exact (16,N,K) route table -- adopted entry "
+             "out_proj/o_proj (5120,1536) takes ONE tiled W8A16 launch "
+             "(1.41x-1.62x paired win, different accumulation order, own "
+             "sign-off); misses keep the S117b split route",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_SPLIT_MAX_M",
+        kind="int",
+        default=16,
+        src="vllm/envs.py:283",
+        envs=True,
+        note="S117b WP-A upper M of the split route; above it the tiled GEMM "
+             "serves (split gain falls to 0.97x at M=32)",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_VERIFY_CFG",
+        kind="str_lower",
+        default="0",
+        src="vllm/envs.py:290",
+        post="verify_cfg",
+        note="S127: 0=auto tile (shipped), 1=refine the (16,32] verify window on "
+             "N>=6144 to cfg1 (BK32; gate_up 1.335x, bit-identical)",
     ),
     dict(
         name="VLLM_DCU_FP8_GEMV_M1",
@@ -1072,6 +1180,255 @@ KNOBS: list[dict] = [
         post="auto_model",
         note="auto = split_projections ? 1 : 0",
     ),
+    # ---- S119 WP0: the remaining @raw names (S118 §2.4 debt) --------------
+    # The five S118-era leaks first, then the rest of the tree the coverage
+    # scan already saw.  Each src is the primary *consumer* read, not the
+    # envs.py registry field: a name registered for worker inheritance but
+    # parsed inline by its consumer (the ATTN block) must point at the
+    # consumer or the entry documents the wrong parser.
+    dict(
+        name="VLLM_DCU_FP16_GEMV_MN",
+        kind="bool",
+        default=False,
+        src="vllm/envs.py:1675",
+        envs=True,
+        note="S103 WP-D: 1..8 token lm_head GEMV, one weight pass per step",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_DECODE_HIP_INNER",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:224",
+        note="S53-ATTN HIP inner loop; read live per dispatch. The envs.py "
+             "field only registers it for worker inheritance (no getter)",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_PREFILL_HIP_INNER",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:236",
+        note="S56 WP3 long-context prefill through the same HIP inner loop",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_PREFILL_ROW_HIP",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:246",
+        note="S130 L2.5 multi-row prefill: one HIP inner call per row + one "
+             "shared reduce (adopted 2026-11-27, C=4x8k -32.0% admission)",
+    ),
+    dict(
+        name="VLLM_GFX906_CONV_PREFILL_DRAIN",
+        kind="bool",
+        default=False,
+        src="vllm/model_executor/layers/mamba/ops/causal_conv1d.py:51",
+        note="S51 launch-safety stream drain after each prefill conv",
+    ),
+    dict(
+        name="VLLM_GFX906_MAMBA_PARTIAL_TAIL_SPLIT",
+        kind="bool",
+        default=True,
+        src="vllm/v1/core/sched/scheduler.py:92",
+        params={"mode": "not_off"},
+        note="S100b: 1 keeps the partial-tail SSM checkpoint stop (production)",
+    ),
+    # ---- remaining GEMV / GEMM arm gates (csrc/rocm/fp8_emu_gemm.cu) -----
+    dict(
+        name="VLLM_DCU_FP8_GEMV_CPL",
+        kind="cxx_int",
+        default=1,
+        src="csrc/rocm/fp8_emu_gemm.cu:713",
+        post="gemv_cpl",
+        note="S105 dot2 chains per row: only 2/4 honored, else 1",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_CHAINS",
+        kind="cxx_int",
+        default=1,
+        src="csrc/rocm/fp8_emu_gemm.cu:733",
+        post="gemv_chains",
+        note="S103 WP-C: >=4 -> four chains of two, else the 8-deep chain",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_PK",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:756",
+        post="cxx_flag",
+        note="fp16-pair MAC arm for M >= 2",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_WHOLEA_M",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:2331",
+        post="cxx_flag",
+        note="S104 WP-B whole-A M-flat decode arm (M 2..8, LDS gated)",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_WHOLEA_M8",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:2796",
+        post="cxx_flag",
+        note="S107/S108 M8 whole-A arm; priority below WHOLEA_M8_LF",
+    ),
+    dict(
+        name="VLLM_DCU_FP8_GEMV_WHOLEA_M8_LF",
+        kind="bool",
+        default=False,
+        src="csrc/rocm/fp8_emu_gemm.cu:2875",
+        post="cxx_flag",
+        note="S108 LUT-free widen on top of the M8 whole-A arm (wins if set)",
+    ),
+    # ---- INT8 (v_dot4) decode arms ---------------------------------------
+    dict(
+        name="VLLM_DCU_INT8_WHOLEA",
+        kind="bool",
+        default=False,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_sdot4.py:102",
+        params={"mode": "in_set", "accept": "1,true,on"},
+        note="S105 WP-B3 whole-row activation int8 decode arm; import-time",
+    ),
+    dict(
+        name="VLLM_DCU_INT8_WHOLEA_NT",
+        kind="int",
+        default=256,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_sdot4.py:107",
+        note="threads/block of the whole-row arm",
+    ),
+    dict(
+        name="VLLM_DCU_INT8_WHOLEA_ROWS",
+        kind="int",
+        default=0,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_sdot4.py:108",
+        note="W rows/CTA override; 0 = kernel default",
+    ),
+    dict(
+        name="VLLM_DCU_INT8_WHOLEA_MAX_KIB",
+        kind="int",
+        default=56,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_sdot4.py:109",
+        note="LDS gate in KiB; the cxx copy floors it at 56 when <= 0",
+    ),
+    dict(
+        name="VLLM_DCU_W8A16_INT8",
+        kind="bool",
+        default=False,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_sdot4.py:138",
+        params={"mode": "in_set", "accept": "1,true,on"},
+        note="S110 W8A16-int8 datapath swap (starts an error if the .so lacks "
+             "w8a16_sdot4i_gemv_wholea); import-time",
+    ),
+    dict(
+        name="VLLM_DCU_W8A16_INT8_NT",
+        kind="int",
+        default=512,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_sdot4.py:143",
+    ),
+    dict(
+        name="VLLM_DCU_W8A16_INT8_ROWS",
+        kind="int",
+        default=8,
+        src="vllm/model_executor/kernels/linear/scaled_mm/gfx906_sdot4.py:144",
+    ),
+    dict(
+        name="VLLM_DCU_W8A16_INT8_MAX_KIB",
+        kind="cxx_int",
+        default=56,
+        src="csrc/rocm/w8a8_sdot4.cu:922",
+        post="pos_or_default",
+        note="LDS budget: <= 0 falls back to 56 KiB",
+    ),
+    dict(
+        name="VLLM_DCU_W8A16_INT8_MODE",
+        kind="cxx_int",
+        default=2,
+        src="csrc/rocm/w8a8_sdot4.cu:947",
+        post="mode0_2",
+        note="A-source: 0 global per (m, chunk), 1 whole-A tile, 2 1024 slice",
+    ),
+    dict(
+        name="VLLM_DCU_W8A16_INT8_BUF",
+        kind="cxx_int",
+        default=0,
+        src="csrc/rocm/w8a8_sdot4.cu:957",
+        post="buf0_2",
+        note="S112 WP-B: 0 auto, 1/2 double-buffered A staging slots",
+    ),
+    dict(
+        name="VLLM_DCU_W8A16_INT8_SLICE",
+        kind="cxx_int",
+        default=0,
+        src="csrc/rocm/w8a8_sdot4.cu:963",
+        post="slice_1024",
+        note="A-stage granularity: 1024/2048 honored, 0 = auto",
+    ),
+    dict(
+        name="VLLM_DCU_NO_PIN_MEMORY",
+        kind="bool",
+        default=False,
+        src="vllm/platforms/rocm.py:800",
+        params={"mode": "eq_1"},
+        note="memcpy staging without pinned host buffers (== '1' only)",
+    ),
+    # ---- attention decode/prefill tuning knobs ----------------------------
+    dict(
+        name="VLLM_GFX906_ATTN_DECODE_STAGES",
+        kind="int_e",
+        default=0,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:189",
+        note="S53 num_stages for the decode 3D launch; 0/1 keep the serial loop",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_DECODE_PREFETCH_BT",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:191",
+        note="S53 D1: block-table ids one tile ahead",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_DECODE_LINEAR_BT",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:194",
+        note="S53 D2: caller guarantees phys = first_block + page_idx",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_DECODE_TILE",
+        kind="int_e",
+        default=0,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:196",
+        note="decode 3D TILE_SIZE override; 0 = heuristic",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_DECODE_MERGE_QTILES",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:205",
+        note="S53 P1: one CTA per (kv_head, segment) for 2-q-tile verify",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_DECODE_SEGM_FP16",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:150",
+        note="S114 WP-3 fp16 segment workspace (|d| <= 1e-3 gate)",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_PREFILL_SEGM_FP16",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:133",
+        note="S56 WP2 fp16 prefill segment workspace",
+    ),
+    dict(
+        name="VLLM_GFX906_ATTN_PREFILL_MERGE_QTOK",
+        kind="bool",
+        default=False,
+        src="vllm/v1/attention/ops/triton_unified_attention.py:245",
+        note="S68 WP-A1: one CTA covers 16 query tokens of one q head",
+    ),
 ]
 
 # Compile-time caps: not env knobs, but they bound the policy and a rebuilt
@@ -1116,7 +1473,8 @@ SCAN_DIRS = ("vllm", "csrc", "tools/dcu")
 SCAN_EXTS = (".py", ".cu", ".cuh", ".cpp", ".h", ".sh")
 _NAME_RX = re.compile(
     r'"(VLLM_(?:DCU|GFX906|QWEN35|S24|SPEC)_[A-Z0-9_]+'
-    r'|VLLM_CUSTOM_(?:ALLREDUCE_ALGO|SCOPES_FOR_PROFILING))"')
+    r'|VLLM_CUSTOM_(?:ALLREDUCE_ALGO|SCOPES_FOR_PROFILING)'
+    r'|FP8_M16_SINGLEPASS)"')
 KNOB_NAMES = tuple(entry["name"] for entry in KNOBS)
 
 
@@ -1165,6 +1523,13 @@ def _parse(kind: str, raw: str | None, default, params: dict | None) -> object:
         mode = (params or {}).get("mode", "in_true")
         if mode == "in_true":
             return raw.lower() in TRUE_TOKENS
+        if mode == "in_set":
+            # Consumers that accept a narrower token set than TRUE_TOKENS
+            # (e.g. vllm/envs.py getters that only match "true"/"1").
+            accept = (params or {}).get("accept", "")
+            return raw.strip().lower() in {
+                tok.strip().lower() for tok in accept.split(",") if tok.strip()
+            }
         if mode == "not_off":
             return raw.strip().lower() not in FALSE_TOKENS
         if mode == "ne_zero":
@@ -1234,6 +1599,11 @@ def _post_bf16_route(value, raw, ctx):
     if token in ("auto", "f32", "f16"):
         return token, []
     return "auto", [f"VLLM_DCU_BF16_ROUTE={raw!r} unrecognized -> auto"]
+
+
+def _post_bf16_exactm(value, raw, ctx):
+    # bf16_emu_gemv.cu:277 -- unset or non-zero = exact-M, explicit 0 = old path.
+    return _atoi(raw) != 0 if raw is not None else True, []
 
 
 def _post_emu_tri(value, raw, ctx):
@@ -1333,6 +1703,14 @@ def _post_prefill_cfg(value, raw, ctx):
             f"VLLM_DCU_FP8_PREFILL_CFG={raw!r}: int() raises at the first "
             "prefill GEMM (gfx906_fp8.py:_prefill_cfg)"
         ) from None
+
+
+def _post_verify_cfg(value, raw, ctx):
+    # gfx906_fp8.py:_VERIFY_CFG_ON -- only the auto tile is refined, and only
+    # for (16, 32] x N>=6144; every other token leaves the call on cfg 0.
+    if str(value or "").strip().lower() in ("1", "true", "on", "auto"):
+        return 1, []
+    return 0, []
 
 
 def _post_decode_cfg(value, raw, ctx):
@@ -1441,11 +1819,14 @@ def _post_smallm(value, raw, ctx):
     token = str(value or "").strip().lower()
     if token in ("rocblas", "1", "true", "yes", "on"):
         return "rocblas", []
+    if token == "rocblas-n4k":
+        return "rocblas-n4k", []
     warnings: list[str] = []
     if token not in ("", "0", "false", "no", "off"):
         _warn(
             warnings,
-            f"VLLM_DCU_SMALLM_GEMM={raw!r} unrecognized -> off",
+            f"VLLM_DCU_SMALLM_GEMM={raw!r} unrecognized -> off "
+            "(consumer refuses unknown modes at startup)",
         )
     return "off", warnings
 
@@ -1473,10 +1854,42 @@ def _post_stream2_rows(value, raw, ctx):
     return (value if value in (8, 16, 32) else 64), []
 
 
+def _post_gemv_cpl(value, raw, ctx):
+    # csrc/rocm/fp8_emu_gemm.cu gemv_cpl(): only 2/4 honored, everything else
+    # (including unset) collapses to the shipped single-chain dispatch.
+    return (value if value in (2, 4) else 1), []
+
+
+def _post_gemv_chains(value, raw, ctx):
+    # csrc/rocm/fp8_emu_gemm.cu gemv_chains(): >= 4 selects four chains of two.
+    return (4 if value >= 4 else 1), []
+
+
+def _post_pos_or_default(value, raw, ctx):
+    # csrc/rocm/w8a8_sdot4.cu LDS budgets: kib > 0 ? kib : 56.
+    return (value if value > 0 else 56), []
+
+
+def _post_mode0_2(value, raw, ctx):
+    # csrc/rocm/w8a8_sdot4.cu A-source mode: 0/1/2 honored, else 2 (slice).
+    return (value if value in (0, 1, 2) else 2), []
+
+
+def _post_buf0_2(value, raw, ctx):
+    # csrc/rocm/w8a8_sdot4.cu BUF: 1/2 select double buffering, else 0 (auto).
+    return (value if value in (1, 2) else 0), []
+
+
+def _post_slice_1024(value, raw, ctx):
+    # csrc/rocm/w8a8_sdot4.cu SLICE: 1024/2048 honored, else 0 (auto).
+    return (value if value in (1024, 2048) else 0), []
+
+
 POSTS = {
     "arch_auto": _post_arch_auto,
     "bf16_policy": _post_bf16_policy,
     "bf16_route": _post_bf16_route,
+    "bf16_exactm": _post_bf16_exactm,
     "emu_tri": _post_emu_tri,
     "w8a16_tri": _post_w8a16_tri,
     "fp16_prefill_tri": _post_fp16_prefill_tri,
@@ -1484,6 +1897,7 @@ POSTS = {
     "int8_gemv_max_m": _post_int8_gemv_max_m,
     "fp16_min_m": _post_fp16_min_m,
     "prefill_cfg": _post_prefill_cfg,
+    "verify_cfg": _post_verify_cfg,
     "decode_cfg": _post_decode_cfg,
     "stream_max_m": _post_stream_max_m,
     "gemv_stream": _post_gemv_stream,
@@ -1499,7 +1913,64 @@ POSTS = {
     "cxx_int": _post_cxx_int,
     "splitk": _post_splitk,
     "stream2_rows": _post_stream2_rows,
+    "gemv_cpl": _post_gemv_cpl,
+    "gemv_chains": _post_gemv_chains,
+    "pos_or_default": _post_pos_or_default,
+    "mode0_2": _post_mode0_2,
+    "buf0_2": _post_buf0_2,
+    "slice_1024": _post_slice_1024,
 }
+
+
+def _service_argv_derived(warnings: list[str]) -> dict:
+    """Service knobs that live in the launcher argv, not in ``VLLM_*`` env.
+
+    ``serve_deploy.sh`` / ``launch_mtp2.sh`` turn env values into CLI flags
+    (``--max-num-seqs``, ``--compilation-config`` and
+    ``--max-num-batched-tokens``).  They change the served policy as much as
+    any kernel switch, so they are hashed here instead of being invisible
+    (S118: MAX_SEQS 2 -> 8 and capture [1,2,4,8] -> [1,2,4,8,16,32] on TP=4;
+    S128: MBT drives the chunked-prefill admission shape).
+    """
+    max_seqs_raw = os.environ.get("MAX_SEQS")
+    max_seqs = 4 if max_seqs_raw is None else _atoi(max_seqs_raw)
+
+    mbt_raw = os.environ.get("MBT")
+    # launch_mtp2.sh L28: MBT="${MBT:-8192}".  The per-step token budget is the
+    # admission policy (S128), so the default must be hashed too.
+    if mbt_raw is None or str(mbt_raw).strip() == "":
+        mbt = 8192
+    else:
+        try:
+            mbt = int(str(mbt_raw).strip())
+        except ValueError:
+            mbt = "!ERR"
+            _warn(warnings, f"MBT={mbt_raw!r}: not an integer")
+
+    capture_raw = os.environ.get("COMPILATION_CONFIG")
+    if capture_raw is None:
+        capture = "-"
+    else:
+        try:
+            sizes = json.loads(capture_raw).get("cudagraph_capture_sizes")
+        except (ValueError, AttributeError) as exc:
+            capture = "!ERR"
+            _warn(warnings, f"COMPILATION_CONFIG={capture_raw!r}: {exc}")
+        else:
+            capture = "-" if sizes is None else ",".join(str(int(s)) for s in sizes)
+    # S132 D2: the mixed-step prefill budget rides the launcher argv
+    # (--mixed-prefill-token-budget).  Default 0 = off = today's behaviour.
+    mixed_raw = os.environ.get("MIXED_PREFILL_BUDGET")
+    if mixed_raw is None or str(mixed_raw).strip() == "":
+        mixed_budget = 0
+    else:
+        try:
+            mixed_budget = int(str(mixed_raw).strip())
+        except ValueError:
+            mixed_budget = "!ERR"
+            _warn(warnings, f"MIXED_PREFILL_BUDGET={mixed_raw!r}: not an integer")
+    return {"MAX_SEQS": max_seqs, "CAPTURE_SIZES": capture, "MBT": mbt,
+            "MIXED_BUDGET": mixed_budget}
 
 
 # ---------------------------------------------------------------------------
@@ -1675,6 +2146,7 @@ def collect(use_envs: bool = True) -> dict:
     derived = {
         "FP8_GEMV_MAX_M_W8A16": w8a16_max_m,
         "FP16_PREFILL_DEFAULT_MIN_M": default_min_m,
+        **_service_argv_derived(warnings),
     }
     values.update(derived)
 
@@ -2101,6 +2573,17 @@ def _selftest() -> int:
             "FP8_GEMV_STREAM_ROWS=12 -> 0 (only 4/8/16/32/64)",
         )
         with_env(VLLM_DCU_FP8_GEMV_STREAM_ROWS=None)
+        rows_hi = with_env(VLLM_DCU_FP8_GEMV_ROWS_HI="1")
+        check(
+            effective(rows_hi, "VLLM_DCU_FP8_GEMV_ROWS_HI") is True,
+            "FP8_GEMV_ROWS_HI=1 -> True",
+        )
+        with_env(VLLM_DCU_FP8_GEMV_ROWS_HI=None)
+        check(
+            effective(with_env(VLLM_DCU_FP8_GEMV_ROWS_HI=None),
+                      "VLLM_DCU_FP8_GEMV_ROWS_HI") is False,
+            "FP8_GEMV_ROWS_HI unset -> False",
+        )
         rows_ok = with_env(VLLM_DCU_FP8_GEMV_STREAM_ROWS="16")
         check(
             effective(rows_ok, "VLLM_DCU_FP8_GEMV_STREAM_ROWS") == 16,
@@ -2113,6 +2596,38 @@ def _selftest() -> int:
             "FP8_GEMV_STREAM=-1 -> 0",
         )
         with_env(VLLM_DCU_FP8_GEMV_STREAM=None)
+
+        smallm_n4k = with_env(VLLM_DCU_SMALLM_GEMM="rocblas-n4k")
+        check(
+            effective(smallm_n4k, "VLLM_DCU_SMALLM_GEMM") == "rocblas-n4k",
+            "SMALLM_GEMM=rocblas-n4k -> rocblas-n4k",
+        )
+        with_env(VLLM_DCU_SMALLM_GEMM=None)
+
+        # 12b. S128: the per-step token budget is a served-policy knob.
+        saved_mbt = os.environ.pop("MBT", None)
+        mbt_default = collect()
+        check(
+            effective(mbt_default, "MBT") == 8192,
+            "MBT unset -> 8192 (launch_mtp2.sh default)",
+        )
+        mbt_16k = with_env(MBT="16384")
+        check(
+            effective(mbt_16k, "MBT") == 16384,
+            "MBT=16384 -> effective 16384",
+        )
+        check(
+            mbt_16k["fingerprint"] != mbt_default["fingerprint"],
+            "MBT changes the fingerprint",
+        )
+        mbt_bad = with_env(MBT="8k")
+        check(
+            effective(mbt_bad, "MBT") == "!ERR",
+            "MBT=8k -> !ERR (not an integer)",
+        )
+        with_env(MBT=None)
+        if saved_mbt is not None:
+            os.environ["MBT"] = saved_mbt
 
         restore = with_env()
         check(

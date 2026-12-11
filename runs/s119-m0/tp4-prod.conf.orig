@@ -1,0 +1,11 @@
+# S118（2026-11-23 采纳）：生产拓扑固定 TP=4。
+# 该行原由 s116-cacc.conf（S116 probe 临时 drop-in）持有；S118 采纳后转正，
+# 并把图缓存根从 probe 根 /mnt/game/vllm-cache-g2-cacc 收回 serve_deploy.sh
+# 的 TP4 默认根 /mnt/game/vllm-cache-g2（S101 口径；capture 集变化会改编译
+# 指纹 -> 冷启重建，DEPLOY.md §六）。
+# 回滚：恢复 s116-cacc.conf（备份 runs/s118-adopt/s116-cacc.conf.orig）
+#       + daemon-reload + restart。
+[Service]
+Environment=TP=4
+Environment=DEVICES=0,1,2,3
+Environment=VLLM_CACHE_ROOT=/mnt/game/vllm-cache-g2

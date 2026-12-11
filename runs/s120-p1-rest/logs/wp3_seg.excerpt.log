@@ -1,0 +1,8 @@
+[wp3 s=32] launching
+[wp3 s=32] health 200 after 220s
+[wp3 s=32] waves done
+/tmp/wp3_seg.sh: line 11: 684277 Killed                  nohup "${CMD_ARR[@]}" >> "$OUT/wp3_seg.log" 2>&1
+[wp3 s=8] launching
+[wp3 s=8] health 200 after 230s
+[wp3 s=8] waves done
+[wp3] done

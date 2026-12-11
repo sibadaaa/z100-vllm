@@ -64,7 +64,8 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, rocm_ops) {
       "Tensor value_cache, Tensor block_tables, Tensor seq_lens, "
       "Tensor cu_query_lens, float scale, int num_segments, "
       "bool delayed_merge, int tps_hint, "
-      "Tensor? k_descale=None, Tensor? v_descale=None) -> ()");
+      "Tensor? k_descale=None, Tensor? v_descale=None, "
+      "int seg_stride = 0) -> ()");
   rocm_ops.impl("gfx906_attnd_decode_inner", torch::kCUDA,
                 &gfx906_attnd_decode_inner);
 
@@ -139,6 +140,24 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, rocm_ops) {
       "w8a8_sdot4_gemm(Tensor xq, Tensor w, Tensor x_s, Tensor w_s, "
       "Tensor? bias, ScalarType out_dtype, int cfg) -> Tensor");
   rocm_ops.impl("w8a8_sdot4_gemm", torch::kCUDA, &w8a8_sdot4_gemm);
+
+  // S105 WP-B3: whole-row activation decode GEMV (same arithmetic, A staged
+  // in LDS once per CTA).  `rows` = output rows of W per CTA (0 = auto).
+  rocm_ops.def(
+      "w8a8_sdot4_gemv_wholea(Tensor xq, Tensor w, Tensor x_s, Tensor w_s, "
+      "Tensor? bias, ScalarType out_dtype, int nthreads, int rows) -> Tensor");
+  rocm_ops.impl("w8a8_sdot4_gemv_wholea", torch::kCUDA,
+                &w8a8_sdot4_gemv_wholea);
+
+  // S110: W8A16-int8 decode GEMV.  `a` is fp16 and never quantized; `w` is the
+  // per-channel int8 weight (the int8 scaled-MM layout), dequantized to fp16
+  // in registers and dotted with `v_dot2_f32_f16`.  Gated in python by
+  // VLLM_DCU_W8A16_INT8, default off.
+  rocm_ops.def(
+      "w8a16_sdot4i_gemv_wholea(Tensor a, Tensor w, Tensor w_s, "
+      "Tensor? bias, ScalarType out_dtype, int nthreads, int rows) -> Tensor");
+  rocm_ops.impl("w8a16_sdot4i_gemv_wholea", torch::kCUDA,
+                &w8a16_sdot4i_gemv_wholea);
 
   // W8A8 FP8 GEMM/GEMV on gfx906, emulated as fp8 --(256-entry LDS LUT)-->
   // fp16 with `v_dot2_f32_f16` + fp32 accumulation.  Weights stay fp8 in
@@ -252,6 +271,22 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, rocm_ops) {
       "fp16_gemv_stream_m1(Tensor x, Tensor w, Tensor? bias, int nthreads) "
       "-> Tensor");
   rocm_ops.impl("fp16_gemv_stream_m1", torch::kCUDA, &fp16_gemv_stream_m1);
+
+  // S103 WP-D: fp16 lm_head GEMV for 1..8 tokens (one weight pass per step).
+  rocm_ops.def(
+      "fp16_gemv_stream_mn(Tensor x, Tensor w, Tensor? bias, int nthreads) "
+      "-> Tensor");
+  rocm_ops.impl("fp16_gemv_stream_mn", torch::kCUDA, &fp16_gemv_stream_mn);
+
+  // S103 WP-E: pin the streaming GEMV A/B arm (rows/nt/cpl/chains/pk) for the
+  // rest of this process; -1 = auto (env/default).  Probe-sweep convenience:
+  // one .so, many geometries, no rebuild.  Stateful, returns nothing.
+  rocm_ops.def(
+      "set_gemv_arm(int rows, int nt, int cpl, int chains, int pk) -> ()");
+  // No tensor arguments, so the CUDA key never fires: this needs the
+  // composite key to reach the kernel as written.
+  rocm_ops.impl("set_gemv_arm", c10::DispatchKey::CompositeExplicitAutograd,
+                &set_gemv_arm);
 }
 
 // Meta implementations: `torch.compile` / fake tensor propagation needs the
@@ -260,6 +295,9 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, rocm_ops) {
 TORCH_LIBRARY_IMPL_EXPAND(TORCH_EXTENSION_NAME, Meta, rocm_meta_ops) {
   rocm_meta_ops.impl("w8a8_sdot4_gemv", &w8a8_sdot4_gemv_meta);
   rocm_meta_ops.impl("w8a8_sdot4_gemm", &w8a8_sdot4_gemm_meta);
+  rocm_meta_ops.impl("w8a8_sdot4_gemv_wholea", &w8a8_sdot4_gemv_wholea_meta);
+  rocm_meta_ops.impl("w8a16_sdot4i_gemv_wholea",
+                     &w8a16_sdot4i_gemv_wholea_meta);
   rocm_meta_ops.impl("fp8_emu_gemv", &fp8_emu_gemv_meta);
   rocm_meta_ops.impl("fp8_emu_gemm", &fp8_emu_gemm_meta);
   rocm_meta_ops.impl("fp8_emu_gemv_block", &fp8_emu_gemv_block_meta);
@@ -277,6 +315,7 @@ TORCH_LIBRARY_IMPL_EXPAND(TORCH_EXTENSION_NAME, Meta, rocm_meta_ops) {
   rocm_meta_ops.impl("fp8_emu_mm_int8_pc", &fp8_emu_mm_int8_pc_meta);
   rocm_meta_ops.impl("bf16_emu_gemv", &bf16_emu_gemv_meta);
   rocm_meta_ops.impl("fp16_gemv_stream_m1", &fp16_gemv_stream_m1_meta);
+  rocm_meta_ops.impl("fp16_gemv_stream_mn", &fp16_gemv_stream_mn_meta);
 }
 
 REGISTER_EXTENSION(TORCH_EXTENSION_NAME)

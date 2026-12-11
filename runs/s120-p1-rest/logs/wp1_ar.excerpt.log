@@ -1,0 +1,26 @@
+[wp1 10:55:29] === arm MAX_KIB=256
+[wp1 10:55:34] kib=256 cache=/mnt/game/vllm-cache-g2 -> launching (port 8003)
+[wp1 11:00:36] health 200 after 302s
+[wp1 11:02:35] kib=256 C=8 waves rc=0
+[wp1 11:03:27] kib=256 C=4 waves rc=0
+[wp1 11:03:38] arm MAX_KIB=256 done
+[wp1 11:03:38] === arm MAX_KIB=128
+[wp1 11:03:44] kib=128 cache=/mnt/game/vllm-cache-g2 -> launching (port 8003)
+[wp1 11:07:24] health 200 after 220s
+[wp1 11:09:25] kib=128 C=8 waves rc=0
+[wp1 11:10:19] kib=128 C=4 waves rc=0
+[wp1 11:10:30] arm MAX_KIB=128 done
+[wp1 11:10:30] === all arms done; summarise with wp1_ar_summary.py
+[wp1 11:12:25] === arm MAX_KIB=512
+[wp1 11:12:30] kib=512 cache=/mnt/game/vllm-cache-g2 -> launching (port 8003)
+[wp1 11:17:31] health 200 after 301s
+[wp1 11:19:29] kib=512 C=8 waves rc=0
+[wp1 11:20:20] kib=512 C=4 waves rc=0
+[wp1 11:20:32] arm MAX_KIB=512 done
+[wp1 11:20:32] === arm MAX_KIB=64
+[wp1 11:20:37] kib=64 cache=/mnt/game/vllm-cache-g2 -> launching (port 8003)
+[wp1 11:25:43] health 200 after 306s
+[wp1 11:27:44] kib=64 C=8 waves rc=0
+[wp1 11:28:37] kib=64 C=4 waves rc=0
+[wp1 11:28:48] arm MAX_KIB=64 done
+[wp1 11:28:48] === all arms done; summarise with wp1_ar_summary.py

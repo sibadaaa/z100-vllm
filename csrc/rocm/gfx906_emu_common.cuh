@@ -52,6 +52,16 @@ __device__ __forceinline__ float dot2(uint32_t w2, uint32_t x2, float acc) {
   return __builtin_amdgcn_fdot2(w, x, acc, /*clamp=*/false);
 }
 
+// GEMV scale-block index.  `num` is always non-negative
+// ((s0 >> 4) + c*64 + lane), so once the host has gated cpb == (1 << SHIFT)
+// the division is exactly a shift (bit-identical).  kCpbShift < 0 keeps the
+// generic runtime division; -1 is the default of every template parameter,
+// so non-specialized instantiations compile to today's ISA unchanged.
+__device__ __forceinline__ int gemv_scale_block_idx(int num, int cpb,
+                                                   int kCpbShift) {
+  return kCpbShift >= 0 ? (num >> kCpbShift) : (num / cpb);
+}
+
 // ---------------------------------------------------------------------------
 // fp8 -> fp16 through a 256-entry table
 // ---------------------------------------------------------------------------
@@ -174,6 +184,50 @@ __device__ __forceinline__ void fp8x4_to_f16x2x2(
     uint32_t& hi_pair) {
   lo_pair = fp8x2_to_f16x2(lut, four);
   hi_pair = fp8x2_to_f16x2(lut, four >> 16);
+}
+
+// ---------------------------------------------------------------------------
+// fp8 -> fp16 without the table (S108 P2)
+// ---------------------------------------------------------------------------
+// e4m3fn -> fp16 is an exact bit map: fp16's 11-bit mantissa holds e4m3's 4
+// significant bits for the whole finite range, so no rounding is involved and
+// this reproduces `fp8_lut_u16` bit for bit on all 256 codes (checked by
+// `.s108/lutfree_probe.py`, mismatches = 0).
+//
+//   normal   (e >= 1): s<<15 | (e+8)<<10 | m<<7
+//   subnormal(e == 0): m * 2^-9 >= 2^-14, so the value lands in the fp16
+//                      *normal* range: with h = floor(log2 m), the code is
+//                      s<<15 | (6+h)<<10 | (m - 2^h) << (10-h).  The seven
+//                      non-zero magnitudes are m = 1..7 (8-bit table below,
+//                      16 B in constant memory: no LDS, no clz dependency).
+//   NaN      (0x7F/0xFF): 0x7E00 -- the host table's fp16 cast drops the
+//                      sign of NaN, so both codes map to that payload.
+// e4m3fn has no infinity code, so nothing else is special.
+__device__ __constant__ uint16_t kFp8SubnF16[8] = {
+    0x0000, 0x1800, 0x1C00, 0x1E00, 0x2000, 0x2100, 0x2200, 0x2300};
+
+__device__ __forceinline__ uint16_t fp8_to_f16_bits(uint32_t code) {
+  const uint32_t s = (code & 0x80u) << 8;
+  const uint32_t e = (code >> 3) & 0xFu;
+  const uint32_t m = code & 0x7u;
+  if (e != 0) {
+    return (uint16_t)(e == 0xFu && m == 0x7u ? 0x7E00u
+                                             : (s | ((e + 8u) << 10) | (m << 7)));
+  }
+  return (uint16_t)(s | kFp8SubnF16[m]);
+}
+
+// Two codes packed in the low 16 bits of `two` -> one fp16 pair.
+__device__ __forceinline__ uint32_t fp8x2_to_f16x2_alu(uint32_t two) {
+  return (uint32_t)fp8_to_f16_bits(two & 0xFFu) |
+         ((uint32_t)fp8_to_f16_bits((two >> 8) & 0xFFu) << 16);
+}
+
+__device__ __forceinline__ void fp8x4_to_f16x2x2_alu(uint32_t four,
+                                                    uint32_t& lo_pair,
+                                                    uint32_t& hi_pair) {
+  lo_pair = fp8x2_to_f16x2_alu(four);
+  hi_pair = fp8x2_to_f16x2_alu(four >> 16);
 }
 
 }  // namespace gfx906_emu

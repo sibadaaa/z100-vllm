@@ -767,6 +767,19 @@ class Scheduler(SchedulerInterface):
 
         # First, schedule the RUNNING requests.
         req_index = 0
+        # S132 D2: mixed-step prefill budget.  Active only when the knob is on
+        # AND some running request is decoding (is_prefill_chunk False from
+        # the previous step's update): the total prefill tokens this step may
+        # schedule (running chunk continuations + new admissions) is capped at
+        # the budget, so long-prefill steps stop crowding decode ITLs.  None
+        # keeps today's single-budget behaviour byte for byte.
+        mixed_prefill_budget = self.scheduler_config.mixed_prefill_token_budget
+        prefill_left: int | None = None
+        if mixed_prefill_budget > 0 and any(
+            not r.is_prefill_chunk for r in self.running
+        ):
+            prefill_left = mixed_prefill_budget
+
         while req_index < len(self.running) and token_budget > 0:
             request = self.running[req_index]
             if input_budget <= draft_slots:
@@ -845,6 +858,20 @@ class Scheduler(SchedulerInterface):
             num_new_tokens = min(
                 num_new_tokens, token_budget, input_budget - draft_slots
             )
+            # S132 D2: mixed-step prefill cap.  Applied before the Mamba
+            # alignment so the splitter aligns the already-capped count (the
+            # chunk-end block-alignment invariant stays intact).  A chunk that
+            # no longer fits this step's budget is deferred, not truncated to
+            # zero; decode rows (is_prefill_chunk False) are never capped.
+            if (
+                prefill_left is not None
+                and request.is_prefill_chunk
+                and num_new_tokens > prefill_left
+            ):
+                num_new_tokens = prefill_left
+                if num_new_tokens <= 0:
+                    req_index += 1
+                    continue
 
             # Make sure the input position does not exceed the max model len.
             # This is necessary when using spec decoding.
@@ -990,6 +1017,10 @@ class Scheduler(SchedulerInterface):
             num_scheduled_tokens[request_id] = num_new_tokens
             token_budget -= num_new_tokens
             input_budget -= num_new_tokens + draft_slots
+            # S132 D2: the scheduled tokens of a prefill chunk are prefill
+            # tokens; charge them against the shared mixed-step budget.
+            if prefill_left is not None and request.is_prefill_chunk:
+                prefill_left -= num_new_tokens
             req_index += 1
 
             # Speculative decode related.
@@ -1302,6 +1333,21 @@ class Scheduler(SchedulerInterface):
                         break
 
                     num_new_tokens = min(num_new_tokens, request_token_budget)
+                    # S132 D2: new admissions draw from the SAME mixed-step
+                    # prefill budget as the running continuations above.
+                    # Bypasses: spec-decode pads and 1-token tail admissions
+                    # (full prefix hits) are decode-shaped rows, not prefill
+                    # bursts; an exhausted budget stops admission for this
+                    # step (the request stays waiting, FCFS order preserved).
+                    if (
+                        prefill_left is not None
+                        and not pad_spec_decode
+                        and num_new_tokens > 1
+                    ):
+                        if prefill_left <= 0:
+                            break
+                        if num_new_tokens > prefill_left:
+                            num_new_tokens = prefill_left
                     assert num_new_tokens > 0
 
                     # Apply Mamba alignment before encoder caps.
@@ -1506,6 +1552,15 @@ class Scheduler(SchedulerInterface):
                 num_scheduled_tokens[request_id] = num_new_tokens
                 token_budget -= num_new_tokens
                 input_budget -= num_new_tokens + draft_slots
+                # S132 D2: an admission that carries real prefill compute (more
+                # than the decode-shaped 1-token tail) charges the shared
+                # mixed-step budget.  Spec-decode pads (decode rows) bypass.
+                if (
+                    prefill_left is not None
+                    and not pad_spec_decode
+                    and num_new_tokens > 1
+                ):
+                    prefill_left -= num_new_tokens
                 request.status = RequestStatus.RUNNING
                 request.num_computed_tokens = num_computed_tokens
                 self._set_kv_fetch_stage(request, None)

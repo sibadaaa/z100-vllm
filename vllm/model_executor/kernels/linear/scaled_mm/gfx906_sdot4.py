@@ -49,9 +49,19 @@ branch on the runtime M, and keeping it out of the traced region avoids baking
 a symbolic ``M <= 8`` guard into the compiled graph.
 """
 
+import contextlib
 import os
 
 import torch
+
+# Register the ROCm extension before the import-time capability probes below:
+# the `torch.ops._rocm_C` namespace is lazy, so otherwise the decisions baked in
+# here (which custom ops to register, whether W8A16 is engaged) depend on
+# whether some earlier import happened to touch the extension.  Same pattern as
+# `vllm/platforms/rocm.py` and `gfx906_fp8.py`; a tree without the extension
+# keeps the previous (op-missing) behaviour.
+with contextlib.suppress(ImportError):
+    import vllm._rocm_C  # noqa: F401
 
 from vllm import _custom_ops as ops
 from vllm import envs
@@ -74,6 +84,7 @@ from .ScaledMMLinearKernel import (
 
 logger = init_logger(__name__)
 
+
 # M <= _GEMV_MAX_M goes to the GEMV kernel (must match kMsMax in the .cu).
 # S18: the GEMV cost grows ~linearly with M while the tiled GEMM is M-flat, so
 # speculative-decoding verify (M = 1 + num_spec_tokens) is better served by the
@@ -83,12 +94,55 @@ _GEMV_MAX_M = envs.VLLM_DCU_INT8_GEMV_MAX_M
 # GEMV threads per block: tuned value from the source project (power of two).
 _GEMV_THREADS = 64
 
+# S105 WP-B3: whole-row activation decode arm.  The activation rows are staged
+# in LDS once per CTA (MS*K int8 bytes) and each CTA owns `rows` output rows of
+# W, so A stops being re-read from L2 for every output row (the plain GEMV's
+# M=4 cost).  Off by default; the LDS gate is MS*K <= 56 KiB, which is what
+# makes K=5120/M=4 fit three blocks per CU (S104's fp16 arm fit one).
+_GEMV_WHOLEA = os.environ.get("VLLM_DCU_INT8_WHOLEA", "0").strip().lower() in (
+    "1",
+    "true",
+    "on",
+)
+_GEMV_WHOLEA_NT = int(os.environ.get("VLLM_DCU_INT8_WHOLEA_NT", "256"))
+_GEMV_WHOLEA_ROWS = int(os.environ.get("VLLM_DCU_INT8_WHOLEA_ROWS", "0"))
+_GEMV_WHOLEA_MAX_KIB = int(os.environ.get("VLLM_DCU_INT8_WHOLEA_MAX_KIB", "56"))
+_GEMV_WHOLEA_AVAILABLE = hasattr(torch.ops._rocm_C, "w8a8_sdot4_gemv_wholea")
+
+
+def _wholea_ok(x_q: torch.Tensor, w: torch.Tensor) -> bool:
+    """Shape/LDS gate of the S105 whole-row decode arm (opaque body only)."""
+    if not (_GEMV_WHOLEA and _GEMV_WHOLEA_AVAILABLE):
+        return False
+    m, k = x_q.shape[0], x_q.shape[1]
+    if m < 2 or m > _GEMV_MAX_M or k % 16 != 0:
+        return False
+    ms = 2 if m <= 2 else (4 if m <= 4 else 8)
+    return ms * k <= _GEMV_WHOLEA_MAX_KIB * 1024
+
 
 def ops_available() -> bool:
     return hasattr(torch.ops._rocm_C, "w8a8_sdot4_gemm") and hasattr(
         torch.ops._rocm_C, "w8a8_sdot4_gemv"
     )
 
+
+# S110: W8A16-int8 decode arm.  When enabled (and the loaded extension carries
+# the S110 op), the decode path keeps the *activation* in fp16 -- exactly the
+# contract the production W8A16 route runs -- and only the weight stays int8,
+# dequantized to fp16 inside the kernel and accumulated with `v_dot2_f32_f16`.
+# The weight layout is unchanged ([N, K] int8 + per-channel `w_s`), so this is
+# a storage-neutral datapath swap, not a new checkpoint format.  Off by
+# default: enabling it changes the accumulation order (per-channel fold vs the
+# fp8 block-128 fold), which is gated by the S110 numeric + acceptance gates.
+_W8A16I = os.environ.get("VLLM_DCU_W8A16_INT8", "0").strip().lower() in (
+    "1",
+    "true",
+    "on",
+)
+_W8A16I_NT = int(os.environ.get("VLLM_DCU_W8A16_INT8_NT", "512"))
+_W8A16I_ROWS = int(os.environ.get("VLLM_DCU_W8A16_INT8_ROWS", "8"))
+_W8A16I_AVAILABLE = hasattr(torch.ops._rocm_C, "w8a16_sdot4i_gemv_wholea")
 
 _SDOT4_MM_OP = "vllm::w8a8_sdot4_mm"
 
@@ -132,13 +186,22 @@ def _register_sdot4_mm() -> None:
                 out_dtype=out_dtype,
                 bias=bias,
             )
+        if _wholea_ok(x_q, w):
+            return torch.ops._rocm_C.w8a8_sdot4_gemv_wholea(
+                x_q,
+                w,
+                x_s,
+                w_s,
+                bias,
+                out_dtype,
+                _GEMV_WHOLEA_NT,
+                _GEMV_WHOLEA_ROWS,
+            )
         if x_q.shape[0] <= _GEMV_MAX_M:
             return torch.ops._rocm_C.w8a8_sdot4_gemv(
                 x_q, w, x_s, w_s, bias, out_dtype, _GEMV_THREADS
             )
-        return torch.ops._rocm_C.w8a8_sdot4_gemm(
-            x_q, w, x_s, w_s, bias, out_dtype, 0
-        )
+        return torch.ops._rocm_C.w8a8_sdot4_gemm(x_q, w, x_s, w_s, bias, out_dtype, 0)
 
     @w8a8_sdot4_mm.register_fake
     def _(
@@ -154,6 +217,144 @@ def _register_sdot4_mm() -> None:
 
 if ops_available():
     _register_sdot4_mm()
+
+
+def _register_w8a16i_mm() -> None:
+    """Opaque wrapper for the S110 W8A16-int8 decode op (see S11k).
+
+    Same reason as ``w8a8_sdot4_mm``: a raw ``TORCH_LIBRARY`` op makes Dynamo
+    pin the symbolic token dimension at the call site, which aborts vLLM's
+    compile.  The runtime-M branch stays inside the body.
+    """
+    if hasattr(torch.ops.vllm, "w8a16_sdot4i_mm"):
+        return
+
+    @torch.library.custom_op("vllm::w8a16_sdot4i_mm", mutates_args=())
+    def w8a16_sdot4i_mm(
+        a16: torch.Tensor,
+        w: torch.Tensor,
+        w_s: torch.Tensor,
+        bias: torch.Tensor | None,
+        out_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        if a16.shape[0] <= 8:
+            return torch.ops._rocm_C.w8a16_sdot4i_gemv_wholea(
+                a16, w, w_s, bias, out_dtype, _W8A16I_NT, _W8A16I_ROWS
+            )
+        # M > 8 (prefill) keeps the int8 tiled path; the caller never routes
+        # prefill here, this is only a safety net.
+        x_q, x_s, _ = ops.scaled_int8_quant(a16, None, None, symmetric=True)
+        return torch.ops._rocm_C.w8a8_sdot4_gemm(
+            x_q, w, x_s.reshape(-1), w_s, bias, out_dtype, 0
+        )
+
+    @w8a16_sdot4i_mm.register_fake
+    def _(
+        a16: torch.Tensor,
+        w: torch.Tensor,
+        w_s: torch.Tensor,
+        bias: torch.Tensor | None,
+        out_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        return a16.new_empty((a16.shape[0], w.shape[0]), dtype=out_dtype)
+
+
+if _W8A16I and _W8A16I_AVAILABLE:
+    _register_w8a16i_mm()
+
+
+def _register_sdot4_dispatch() -> None:
+    """S112 WP-A: the one opaque entry the whole int8 kernel family sits behind.
+
+    Before this, ``apply_weights`` carried the W8A16I choice as a Python-level
+    ``M <= 8`` branch (S110) and ran ``scaled_int8_quant`` in the traced region.
+    Both are host work on symbolic shapes: the branch pins an ``Eq`` guard on the
+    token dimension, and the quantization shows up as separate graph nodes.
+    Here the whole decision -- W8A16I / wholea / GEMV / GEMM and the activation
+    quantization those kernels need -- runs inside one ``custom_op`` body on the
+    concrete runtime M, so the compiled graph carries one opaque extern call
+    with a shape contract (``register_fake``) and nothing else.
+
+    Body rule: branch on concrete values only.  It must not read tensor data on
+    the host and no symbolic shape may reach a Python comparison.
+    """
+    if hasattr(torch.ops.vllm, "sdot4_dispatch"):
+        return
+
+    @torch.library.custom_op("vllm::sdot4_dispatch", mutates_args=())
+    def sdot4_dispatch(
+        x: torch.Tensor,
+        w: torch.Tensor,
+        w_s: torch.Tensor,
+        bias: torch.Tensor | None,
+        out_dtype: torch.dtype,
+        a_scale: torch.Tensor | None,
+    ) -> torch.Tensor:
+        m = x.shape[0]
+        if _SDOT4_INNER == "triton":
+            x_q, x_s, _ = ops.scaled_int8_quant(
+                x.contiguous(), a_scale, None, symmetric=True
+            )
+            return triton_scaled_mm(
+                x_q,
+                w.t(),
+                scale_a=x_s,
+                scale_b=w_s,
+                out_dtype=out_dtype,
+                bias=bias,
+            )
+        if (
+            _W8A16I
+            and _W8A16I_AVAILABLE
+            and m <= 8
+            and x.shape[1] % 16 == 0
+            and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
+        ):
+            # S110 arm: fp16 activation, int8 weight dequantized in-kernel.
+            return torch.ops._rocm_C.w8a16_sdot4i_gemv_wholea(
+                x.to(torch.float16).contiguous(),
+                w,
+                w_s,
+                bias,
+                out_dtype,
+                _W8A16I_NT,
+                _W8A16I_ROWS,
+            )
+        x_q, x_s, _ = ops.scaled_int8_quant(
+            x.contiguous(), a_scale, None, symmetric=True
+        )
+        x_s = x_s.reshape(-1)
+        if _wholea_ok(x_q, w):
+            return torch.ops._rocm_C.w8a8_sdot4_gemv_wholea(
+                x_q,
+                w,
+                x_s,
+                w_s,
+                bias,
+                out_dtype,
+                _GEMV_WHOLEA_NT,
+                _GEMV_WHOLEA_ROWS,
+            )
+        if m <= _GEMV_MAX_M:
+            return torch.ops._rocm_C.w8a8_sdot4_gemv(
+                x_q, w, x_s, w_s, bias, out_dtype, _GEMV_THREADS
+            )
+        return torch.ops._rocm_C.w8a8_sdot4_gemm(x_q, w, x_s, w_s, bias, out_dtype, 0)
+
+    @sdot4_dispatch.register_fake
+    def _(
+        x: torch.Tensor,
+        w: torch.Tensor,
+        w_s: torch.Tensor,
+        bias: torch.Tensor | None,
+        out_dtype: torch.dtype,
+        a_scale: torch.Tensor | None,
+    ) -> torch.Tensor:
+        return x.new_empty((x.shape[0], w.shape[0]), dtype=out_dtype)
+
+
+if ops_available():
+    _register_sdot4_dispatch()
 
 
 class Gfx906Sdot4Int8ScaledMMLinearKernel(Int8ScaledMMLinearKernel):
@@ -177,9 +378,7 @@ class Gfx906Sdot4Int8ScaledMMLinearKernel(Int8ScaledMMLinearKernel):
         return True, None
 
     @classmethod
-    def can_implement(
-        cls, c: Int8ScaledMMLinearLayerConfig
-    ) -> tuple[bool, str | None]:
+    def can_implement(cls, c: Int8ScaledMMLinearLayerConfig) -> tuple[bool, str | None]:
         # Scale contract of the kernel (csrc/rocm/w8a8_sdot4.cu):
         #   * x_s: M elements (dynamic per-token) or 1 (static per-tensor);
         #   * w_s: N elements (per-channel) or 1 (per-tensor).
@@ -270,9 +469,7 @@ class Gfx906Sdot4Int8ScaledMMLinearKernel(Int8ScaledMMLinearKernel):
         # both: with a scale it is static, without it computes the per-token
         # scale.
         static_input = (
-            self.config.is_static_input_scheme
-            and i_s is not None
-            and i_s.numel() == 1
+            self.config.is_static_input_scheme and i_s is not None and i_s.numel() == 1
         )
         a_scale = i_s if static_input else None
 
@@ -294,12 +491,30 @@ class Gfx906Sdot4Int8ScaledMMLinearKernel(Int8ScaledMMLinearKernel):
                 x_q, x_s.reshape(-1), w, w_s, bias, x.dtype
             ).view(out_shape)
 
-        x_q, x_s, _ = ops.scaled_int8_quant(
-            x_2d.contiguous(), a_scale, None, symmetric=True
-        )
-        x_s = x_s.reshape(-1)
+        if not ops_available():
+            x_q, x_s, _ = ops.scaled_int8_quant(
+                x_2d.contiguous(), a_scale, None, symmetric=True
+            )
+            return self._triton_fallback(
+                x_q, x_s.reshape(-1), w, w_s, bias, x.dtype
+            ).view(out_shape)
 
-        # One opaque op call: GEMV (M <= 8) vs tiled GEMM is decided inside the
-        # custom op body, so the traced graph carries no symbolic M branch.
-        out = torch.ops.vllm.w8a8_sdot4_mm(x_q, w, x_s, w_s, bias, x.dtype)
+        # One opaque call (S112 WP-A): the W8A16I / wholea / GEMV / GEMM
+        # choice and the activation quantization run inside the custom op on
+        # the concrete runtime M, so the traced graph carries no Python-level
+        # branch (the S111f dead-code mode was a branch decided at import).
+        out = torch.ops.vllm.sdot4_dispatch(x_2d, w, w_s, bias, x.dtype, a_scale)
         return out.view(out_shape)
+
+
+# S113 WP-5.3: the dispatch above silently falls back to the W8A8 numeric face
+# when the loaded `_rocm_C` does not export the W8A16I GEMV (that is the case
+# for every .so built before S110: `.s104/arms/build_mnfix` included). Say so
+# once instead of letting an A/B run believe it measured W8A16I. The hard error
+# is S112's decision (its candidate ships the kernel), not this knife's.
+if _W8A16I and not _W8A16I_AVAILABLE:
+    logger.warning_once(
+        "VLLM_DCU_W8A16_INT8=1 but the loaded _rocm_C has no "
+        "w8a16_sdot4i_gemv_wholea: the int8 decode path stays on the W8A8 "
+        "numeric face (activation quantization enabled)."
+    )

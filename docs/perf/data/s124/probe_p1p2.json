@@ -1,0 +1,32 @@
+[
+ {
+  "n_in": 512,
+  "seed": 424754,
+  "ttft_ms": 1988.5432720184326,
+  "itl_p50": 36.38815879821777,
+  "out_tokens": 64,
+  "md5": "7f18165548b0bc2f77d4dd79e3706e11",
+  "head": " \nuser\n\nassistant\n<think>\nThe user has sent a message that a",
+  "tag": "p1p2"
+ },
+ {
+  "n_in": 512,
+  "seed": 424761,
+  "ttft_ms": 2028.9390087127686,
+  "itl_p50": 37.37998008728027,
+  "out_tokens": 64,
+  "md5": "516be3064296d0ee5a559e764fbe1cf2",
+  "head": " \t\r\n\n<think>\nThe user has sent what appears to be a complete",
+  "tag": "p1p2"
+ },
+ {
+  "n_in": 2048,
+  "seed": 426304,
+  "ttft_ms": 2079.240322113037,
+  "itl_p50": 36.69083118438721,
+  "out_tokens": 32,
+  "md5": "7926ac6e4fa606725f1cd7f3cfc9028c",
+  "head": " 0000000000000000000000000000000",
+  "tag": "p1p2"
+ }
+]

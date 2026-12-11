@@ -1,0 +1,11 @@
+model=Qwen3.8-27B-FP8 TP=4 prefix_match_unit=16
+  linear_num_key_heads=16 linear_num_value_heads=48 linear_key_head_dim=128 linear_conv_kernel_dim=4
+  kv bytes/token (int8_per_token_head, from the k=3 solution) = 520
+
+   k    conv B  temporal B  state KiB  block  retention     check
+   2     51200      786432      818.0   1616       1616  ok (=production)
+   3     61440      786432      828.0   1632       1632  ok (=production)
+   4     71680      786432      838.0   1664       1664  n/a (not measured before)
+
+  -> k=4 arms MUST run with PREFIX_RETENTION_INTERVAL=1664 (k=3: 1632, k=2: 1616)
+wrote /home/lyh/z100-vllm/runs/s122-m34/k_block_sizes.json

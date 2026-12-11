@@ -1,0 +1,44 @@
+== dense fp16 GEMV, N=4096 K=4096, weight = 32.0 MiB ==
+variant (nt=256)                         M   ms        GB/s     
+FastLLM: uint4 + fp32 lane fma           1   0.0457    734.8    
+hybrid:   uint4 + dot2                   1   0.0446    752.8    
+vendored: dword + dot2, exact-M          1   0.0578    580.5    
+vendored: dword + dot2, runtime-M (shipped) 1   0.0620    541.1    
+
+FastLLM: uint4 + fp32 lane fma           2   0.0583    575.9    
+hybrid:   uint4 + dot2                   2   0.0580    578.0    
+vendored: dword + dot2, exact-M          2   0.0733    457.5    
+vendored: dword + dot2, runtime-M (shipped) 2   0.0969    346.2    
+
+FastLLM: uint4 + fp32 lane fma           4   0.1000    335.6    
+hybrid:   uint4 + dot2                   4   0.1014    331.0    
+vendored: dword + dot2, exact-M          4   0.1135    295.7    
+vendored: dword + dot2, runtime-M (shipped) 4   0.1593    210.6    
+
+FastLLM: uint4 + fp32 lane fma           8   0.1367    245.5    
+hybrid:   uint4 + dot2                   8   0.1359    247.0    
+vendored: dword + dot2, exact-M          8   0.2229    150.5    
+vendored: dword + dot2, runtime-M (shipped) 8   0.2840    118.1    
+
+== fp8 block-128 decode GEMV, N=4096 K=4096 (2x2) ==
+variant (nt=256)                         M   ms        GB/s     
+warp-per-row + ALU  (FastLLM)            1   0.0497    348.0    
+warp-per-row + LUT                       1   0.0496    348.8    
+CTA-stride+tree + ALU                    1   0.0401    431.8    
+CTA-stride+tree + LUT (vendored)         1   0.0455    380.0    
+
+warp-per-row + ALU  (FastLLM)            2   0.0543    318.8    
+warp-per-row + LUT                       2   0.0529    326.9    
+CTA-stride+tree + ALU                    2   0.0714    242.2    
+CTA-stride+tree + LUT (vendored)         2   0.0749    231.0    
+
+warp-per-row + ALU  (FastLLM)            4   0.0957    180.8    
+warp-per-row + LUT                       4   0.0956    180.9    
+CTA-stride+tree + ALU                    4   0.1162    148.9    
+CTA-stride+tree + LUT (vendored)         4   0.1242    139.3    
+
+warp-per-row + ALU  (FastLLM)            8   0.1419    122.0    
+warp-per-row + LUT                       8   0.1418    122.0    
+CTA-stride+tree + ALU                    8   0.1864    92.8     
+CTA-stride+tree + LUT (vendored)         8   0.2107    82.1     
+

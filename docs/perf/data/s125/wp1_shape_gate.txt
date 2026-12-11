@@ -1,0 +1,36 @@
+per-shape best warp-row arm (gain over the shipped stream arm)
+  shape       M     warprow1    warprow4 warprow4lds    wr4ldsR2    wr4ldsR4   best
+  gate_up     5        0.623       1.001       1.021       1.121       0.867   wr4ldsR2 1.121
+  gate_up     6        0.597       0.945       1.024       1.045       0.826   wr4ldsR2 1.045
+  gate_up     7        0.572       0.864       0.945       1.095       0.887   wr4ldsR2 1.095
+  gate_up     8        0.613       0.740       0.963       1.098       0.900   wr4ldsR2 1.098
+  qkv         5        0.496       1.075       1.048       1.057       0.621   warprow4 1.075
+  qkv         6        0.496       1.041       1.084       1.069       0.634   warprow4lds 1.084
+  qkv         7        0.473       0.970       1.025       1.033       0.618   wr4ldsR2 1.033
+  qkv         8        0.518       0.786       1.017       1.012       0.605   warprow4lds 1.017
+  down        5        0.451       0.998       1.358       0.969       0.544   warprow4lds 1.358
+  down        6        0.424       0.953       1.363       0.976       0.549   warprow4lds 1.363
+  down        7        0.405       0.922       1.325       0.966       0.546   warprow4lds 1.325
+  down        8        0.427       0.884       1.268       0.931       0.527   warprow4lds 1.268
+  o_proj      5        0.881       1.305       1.493       1.101       0.625   warprow4lds 1.493
+  o_proj      6        0.852       1.271       1.491       1.103       0.651   warprow4lds 1.491
+  o_proj      7        0.837       1.251       1.467       1.089       0.649   warprow4lds 1.467
+  o_proj      8        0.874       1.072       1.439       1.026       0.612   warprow4lds 1.439
+
+three readings of the same probe (weighted over the four shapes,
+weights = that shape's measured M=8 cost on the shipped .so)
+   M   per-shape oracle   gated >=1.20x   staging-kill ceiling
+   5              1.126           1.012                  1.181
+   6              1.059           1.012                  1.158
+   7              1.099           1.011                  1.144
+   8              1.098           1.009                  1.135
+
+step-level projection from the measured traces
+  M=5 per-shape oracle  GEMV-face 1.126x ->  C=4: - 8.30 ms/step ( 6.8% of kernel)  C=8: - 0.15 ms/step ( 0.1% of kernel)
+  M=5 gated >=1.20x     GEMV-face 1.012x ->  C=4: - 0.86 ms/step ( 0.7% of kernel)  C=8: - 0.02 ms/step ( 0.0% of kernel)
+  M=6 per-shape oracle  GEMV-face 1.059x ->  C=4: - 4.11 ms/step ( 3.4% of kernel)  C=8: - 0.07 ms/step ( 0.0% of kernel)
+  M=6 gated >=1.20x     GEMV-face 1.012x ->  C=4: - 0.85 ms/step ( 0.7% of kernel)  C=8: - 0.02 ms/step ( 0.0% of kernel)
+  M=7 per-shape oracle  GEMV-face 1.099x ->  C=4: - 6.64 ms/step ( 5.4% of kernel)  C=8: - 0.12 ms/step ( 0.1% of kernel)
+  M=7 gated >=1.20x     GEMV-face 1.011x ->  C=4: - 0.79 ms/step ( 0.6% of kernel)  C=8: - 0.01 ms/step ( 0.0% of kernel)
+  M=8 per-shape oracle  GEMV-face 1.098x ->  C=4: - 6.62 ms/step ( 5.4% of kernel)  C=8: - 0.12 ms/step ( 0.1% of kernel)
+  M=8 gated >=1.20x     GEMV-face 1.009x ->  C=4: - 0.67 ms/step ( 0.5% of kernel)  C=8: - 0.01 ms/step ( 0.0% of kernel)

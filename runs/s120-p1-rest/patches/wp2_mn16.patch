@@ -1,0 +1,52 @@
+--- csrc/rocm/fp8_emu_gemm.hip	2026-11-23 03:01:18.660406817 +0000
++++ .s120/fp8_emu_gemm_mn32.hip	2026-11-23 12:27:16.546116004 +0000
+@@ -81,6 +81,13 @@
+ using vllm::gfx906_emu::gemv_scale_block_idx;
+ 
+ constexpr int kMsMax = 8;    // GEMV covers M <= 8 (decode)
++// S120 WP2: the fp16 lm_head streaming GEMV gets an M=16 slot.  16 rows of a
++// kStreamSlice-wide fp16 A slice = 32 KiB of LDS (half the per-block limit, so
++// two blocks still fit per CU); 32 rows would need 64 KiB = the whole limit.
++// M=17..32 is served as two M=16 launches over row halves: each launch reads
++// the weight once, so the pair costs 2x the weight traffic -- that is still
++// cheaper than rocBLAS *if* the kernel is bandwidth-bound, which WP2 measures.
++constexpr int kMsMaxMn = 32;   // widest M the op accepts (slots: ...8, 16, then 2x16)
+ constexpr int kNtMax = 512;  // max GEMV threads per block (power of two)
+ 
+ // ---------------------------------------------------------------------------
+@@ -5657,8 +5664,10 @@
+               "fp16_gemv_stream_mn: x/w must be 16-byte aligned");
+   const int64_t M = x.size(0), K = x.size(1), N = w.size(0);
+   TORCH_CHECK(w.size(1) == K, "fp16_gemv_stream_mn: K mismatch");
+-  TORCH_CHECK(M >= 1 && M <= kMsMax, "fp16_gemv_stream_mn: M must be 1..",
+-              (int)kMsMax, ", got ", M);
++  // S120 WP2: the M slots are extended to 16/32 behind the same op, so the
++  // ceiling is the widest instantiated slot, not the decode GEMV cap.
++  TORCH_CHECK(M >= 1 && M <= kMsMaxMn, "fp16_gemv_stream_mn: M must be 1..",
++              (int)kMsMaxMn, ", got ", M);
+   TORCH_CHECK(N >= 2048, "fp16_gemv_stream_mn: N must be >= 2048, got ", N);
+   TORCH_CHECK(K % 128 == 0,
+               "fp16_gemv_stream_mn: K must be a multiple of 128, got ", K);
+@@ -5689,8 +5698,21 @@
+     S103_FP16_MN_MS(2);
+   } else if (M <= 4) {
+     S103_FP16_MN_MS(4);
++  } else if (M <= 8) {
++    S103_FP16_MN_MS(8);
++  } else if (M <= 16) {
++    S103_FP16_MN_MS(16);
+   } else {
+-    S103_FP16_MN_MS(kMsMax);
++    // S120 WP2: M = 17..32 -> two M=16 launches over the row halves.  Every row
++    // keeps its own K-slice order, so the output is bit-identical to one pass.
++    const int half = 16;
++    launch_fp16_gemv_stream_mn<2, 16, at::Half>(
++        half, (int)N, (int)K, K, rows, (int)nthreads, A, W,
++        reinterpret_cast<const at::Half*>(bh), C, stream);
++    launch_fp16_gemv_stream_mn<2, 16, at::Half>(
++        (int)(M - half), (int)N, (int)K, K, rows, (int)nthreads,
++        A + (int64_t)half * K * 2, W,
++        reinterpret_cast<const at::Half*>(bh), C + (int64_t)half * N, stream);
+   }
+ #undef S103_FP16_MN_MS
+   return out;

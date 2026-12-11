@@ -1,0 +1,42 @@
+model: hidden=5120 vocab=248320 layers=64 (full_attn 16 / linear_attn 48)
+
+C=8, k=3: draft pass M=8, verify pass M=32
+  draft  AR payload = 8 x 5120 x 2 B = 81,920 B = 80 KiB  vs MAX_KIB=128 (131,072 B) -> ADMITTED (custom AR)
+  verify AR payload = 32 x 5120 x 2 B = 327,680 B = 320 KiB  vs MAX_KIB=128 (131,072 B) -> REFUSED (falls to RCCL)
+  the gate admits at most 12 rows (M <= 12)
+  push-mode chunk limit = max_size/world_size = 8192 KiB / 4 = 2048 KiB -> verify (320 KiB) fits
+
+trace cross-check (runs/s120-p1-rest/attribution.txt):
+  comm bucket           13.87 ms/step
+    of which AR/RCCL    11.97
+    not communication    1.90  (attn reduce_segments + norm mean + sampler argmax)
+  the decomposed norm    4.89 ms/step  (all inside `memcpy`)
+  -> one refused gate costs 11.97 (RCCL ARs) + 4.89 (unfused norm) = 16.86 ms/step
+  vs the fused epilogue's HBM floor 0.22 ms/step (AR+norm in one pass, 2x the single-norm floor)
+
+DESIGN §2.3 shape check:
+  §2.3 says N_rank=37,984 x K=6144; this model gives N_rank=248320/4=62080 x K=5120
+  per-rank lm_head weight = 62080 x 5120 x 2 B = 0.6357 GB (design quote: 0.446 GB)
+  verify M=32 rocBLAS   4.558 ms/launch ->  139.5 GB/s
+  draft M=8 GEMV        1.522 ms/launch ->  417.6 GB/s
+  if M=32 kept the draft GEMV's 418 GB/s it would take 1.52 ms, i.e. 3.04 ms/step saved (vs the §2.3 target of 2.06)
+
+what the rest budget looks like under the measured split:
+    4.57  lm_head draft, M=8 GEMV                        keep
+    4.56  lm_head verify, M=32 rocBLAS                   WP2
+    1.19  lm_head draft, M=16 rocBLAS + postGSU + MT128x64 open
+    4.89  decomposed norm (998 launches)                 one fused epilogue
+   11.97  AR/RCCL                                        WP1
+    9.78  attn 3D + reduce_segments                      WP3
+    0.83  norm mean + sampler argmax (booked in `comm`)  open
+    2.46  triton pointwise (GDN fusions)                 keep
+    1.00  triton_matmul (2/step)                         open
+    2.66  gdn mtp update + conv1d                        keep
+    1.34  gdn in_proj_ba (booked in `gemv`)              keep
+    0.27  sampler / penalties / cache reshape            open
+    0.06  mamba align                                    open
+    0.34  unattributed                                   open
+   45.91  = rest by physical path (T1e: 46.33)
+  rest target 24.7 needs 21.21 ms removed
+  irreducible-ish (lm_head draft + GDN pointwise/update + that rocBLAS residue) = 12.21; what is left for the four WPs = 33.70 ms
+  design targets: AR 11.97->8.5 (-3.47), lm_head 4.56->2.5 (-2.06), norm 4.89->0.3 (-4.59), attn 9.78->6.5 (-3.28) -> total -13.40

@@ -448,6 +448,11 @@ _GFX906_FP16_STREAM_GEMV = (
     hasattr(torch.ops, "_rocm_C")
     and hasattr(torch.ops._rocm_C, "fp16_gemv_stream_m1")
 )
+# S103 WP-D: the 1..8 token sibling (one weight pass for the whole step).
+_GFX906_FP16_STREAM_GEMV_MN = (
+    hasattr(torch.ops, "_rocm_C")
+    and hasattr(torch.ops._rocm_C, "fp16_gemv_stream_mn")
+)
 # On gfx11 a weight row stride that is a multiple of 2048 B makes the multi-row global
 # loads of a GEMM collide on the L2/MALL channel hash. Offsetting the stride by one
 # 128 B cache line dodges the collision and keeps each row cache-line aligned.
@@ -504,6 +509,26 @@ def _gfx906_gemv_threads(n_out: int) -> int:
     if n_out <= _GFX906_GEMV_NARROW_MAX_N:
         return _GFX906_GEMV_THREADS_NARROW
     return _GFX906_GEMV_THREADS
+
+
+def _gfx906_mn_arm_ok(n_tokens: int, n_out: int, k: int, dtype: torch.dtype) -> bool:
+    """Whether the S103 strict single-pass head kernel takes this shape.
+
+    The wide-N cells above stop at M = 2 because the *old* emulated GEMV loses
+    there.  ``fp16_gemv_stream_mn`` does not: it reads the head's weight exactly
+    once for every token of the step (measured 0.47/0.55/0.87 ms at M = 2/4/8 on
+    the 34816x5120 TP=2 head = 762/648/410 GB/s, vs 2.6 ms for rocBLAS and
+    ~3.5 ms for the old double-pass route), so the wide-N cap no longer applies
+    while that arm is on.
+    """
+    return (
+        _GFX906_FP16_STREAM_GEMV_MN
+        and envs.VLLM_DCU_FP16_GEMV_MN
+        and dtype == torch.float16
+        and 2 <= n_tokens <= 8
+        and n_out >= 2048
+        and k % 128 == 0
+    )
 
 
 def _gfx906_gemv_shape_ok(n_tokens: int, n_out: int, dtype: torch.dtype) -> bool:
@@ -582,12 +607,48 @@ def _gfx906_dense_gemv_enabled() -> bool:
 # `_GFX906_ROCBLAS_MAX_N` is the widest N (out features) where rocBLAS was
 # measured to win at M >= 4; above it the Triton path keeps the smallest M.
 _GFX906_ROCBLAS_MAX_N = 8192
+# S134 WP3: the narrower experimental output-dim band.  It deliberately does
+# NOT keep the `n >= 16` escape, so M=16 lm_head (m=62080) and mtp.fc
+# (m=5120) fall back to Triton while the N=12 in_proj calls stay on rocBLAS.
+_GFX906_ROCBLAS_N4K_MAX_N = 4096
+_SMALLM_OFF = ("", "0", "false", "no", "off")
+_SMALLM_LEGACY = ("rocblas", "1", "true", "yes", "on")
+
+
+def _gfx906_smallm_mode() -> str:
+    """Resolve VLLM_DCU_SMALLM_GEMM to off/rocblas/rocblas-n4k.
+
+    Unknown non-empty values raise: an experimental routing mode must not
+    silently degrade to a different dispatch at service start.
+    """
+    raw = os.environ.get("VLLM_DCU_SMALLM_GEMM", "").strip().lower()
+    if raw in _SMALLM_OFF:
+        return "off"
+    if raw in _SMALLM_LEGACY:
+        return "rocblas"
+    if raw == "rocblas-n4k":
+        return "rocblas-n4k"
+    raise ValueError(
+        f"VLLM_DCU_SMALLM_GEMM={raw!r} is not one of off/rocblas/rocblas-n4k"
+    )
 
 
 def _gfx906_smallm_rocblas_enabled() -> bool:
     """Whether small-M unquantized GEMMs prefer rocBLAS over Triton (S22)."""
-    raw = os.environ.get("VLLM_DCU_SMALLM_GEMM", "").strip().lower()
-    return raw in ("rocblas", "1", "true", "yes", "on")
+    return _gfx906_smallm_mode() != "off"
+
+
+def _gfx906_smallm_uses_rocblas(
+    n_tokens: int, n_out: int, mode: str | None = None
+) -> bool:
+    """Small-M rocBLAS routing contract (n_tokens = rows, n_out = width)."""
+    if mode is None:
+        mode = _gfx906_smallm_mode()
+    if mode == "rocblas":
+        return (n_tokens >= 4 and n_out <= _GFX906_ROCBLAS_MAX_N) or n_tokens >= 16
+    if mode == "rocblas-n4k":
+        return n_tokens >= 4 and n_out <= _GFX906_ROCBLAS_N4K_MAX_N
+    return False
 
 
 def _gfx906_bf16_route() -> int:
@@ -630,6 +691,18 @@ def _register_gfx906_dense_gemv() -> None:
             and weight.shape[1] % 128 == 0
         ):
             return torch.ops._rocm_C.fp16_gemv_stream_m1(x, weight, bias, 256)
+        # S103 WP-D: M = 2..8 in the same streaming geometry, one weight pass
+        # for the whole step.  M = 1 stays on the kernel above (it is already
+        # at ~793 GB/s); anything outside the shape gate keeps the dot2 route.
+        if (
+            _GFX906_FP16_STREAM_GEMV_MN
+            and envs.VLLM_DCU_FP16_GEMV_MN
+            and 2 <= x.shape[0] <= 8
+            and x.dtype == torch.float16
+            and weight.shape[0] >= 2048
+            and weight.shape[1] % 128 == 0
+        ):
+            return torch.ops._rocm_C.fp16_gemv_stream_mn(x, weight, bias, 256)
         return torch.ops._rocm_C.bf16_emu_gemv(
             x,
             weight,
@@ -729,7 +802,10 @@ def rocm_unquantized_gemm_impl(
         and x.dtype in (torch.float16, torch.bfloat16)
         and k >= 2
         and k % 2 == 0
-        and _gfx906_gemv_shape_ok(n_tokens=n, n_out=m, dtype=x.dtype)
+        and (
+            _gfx906_gemv_shape_ok(n_tokens=n, n_out=m, dtype=x.dtype)
+            or _gfx906_mn_arm_ok(n_tokens=n, n_out=m, k=k, dtype=x.dtype)
+        )
         and x_view.is_contiguous()
         and weight.is_contiguous()
     ):
@@ -752,11 +828,7 @@ def rocm_unquantized_gemm_impl(
     # (29.8 ms/step, 13.2% of the step, see OPTIMIZATION_RESULTS.md 12.6b), so
     # the M >= 4 small-N band is worth rerouting.  Opt in with
     # VLLM_DCU_SMALLM_GEMM=rocblas; the default keeps upstream's choice.
-    small_m_rocblas = (
-        on_gfx906()
-        and _gfx906_smallm_rocblas_enabled()
-        and ((n >= 4 and m <= _GFX906_ROCBLAS_MAX_N) or n >= 16)
-    )
+    small_m_rocblas = on_gfx906() and _gfx906_smallm_uses_rocblas(n, m)
     if n <= 16 and not on_gfx9() and not small_m_rocblas:
         out = triton_matmul(x_view, weight).view(*x.shape[:-1], weight.shape[0])
         if bias is not None:

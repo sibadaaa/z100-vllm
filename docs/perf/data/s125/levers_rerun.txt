@@ -1,0 +1,30 @@
+fp8 block-128, N=4096 K=4096, weight bytes used for GB/s = 16.5 MiB
+geometry / arithmetic / dequant                  M   ms        GB/s     
+warp-per-row / half2 (fp16 acc) / ALU            1   0.0531    325.9    
+warp-per-row / dot2  (fp32 acc) / ALU            1   0.0496    348.5    
+warp-per-row / dot2  / LUT                       1   0.0495    349.2    
+CTA-stride+tree / half2 / ALU                    1   0.0414    418.4    
+CTA-stride+tree / dot2  / ALU                    1   0.0401    431.1    
+CTA-stride+tree / dot2  / LUT (vendored)         1   0.0453    381.5    
+
+warp-per-row / half2 (fp16 acc) / ALU            2   0.0575    300.9    
+warp-per-row / dot2  (fp32 acc) / ALU            2   0.0559    309.7    
+warp-per-row / dot2  / LUT                       2   0.0542    319.2    
+CTA-stride+tree / half2 / ALU                    2   0.0730    237.1    
+CTA-stride+tree / dot2  / ALU                    2   0.0715    242.0    
+CTA-stride+tree / dot2  / LUT (vendored)         2   0.0752    230.0    
+
+warp-per-row / half2 (fp16 acc) / ALU            4   0.0957    180.7    
+warp-per-row / dot2  (fp32 acc) / ALU            4   0.0957    180.7    
+warp-per-row / dot2  / LUT                       4   0.0957    180.8    
+CTA-stride+tree / half2 / ALU                    4   0.1241    139.4    
+CTA-stride+tree / dot2  / ALU                    4   0.1161    149.0    
+CTA-stride+tree / dot2  / LUT (vendored)         4   0.1238    139.8    
+
+warp-per-row / half2 (fp16 acc) / ALU            8   0.1421    121.8    
+warp-per-row / dot2  (fp32 acc) / ALU            8   0.1421    121.8    
+warp-per-row / dot2  / LUT                       8   0.1420    121.8    
+CTA-stride+tree / half2 / ALU                    8   0.1964    88.1     
+CTA-stride+tree / dot2  / ALU                    8   0.1866    92.7     
+CTA-stride+tree / dot2  / LUT (vendored)         8   0.2111    82.0     
+

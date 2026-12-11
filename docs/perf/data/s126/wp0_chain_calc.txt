@@ -1,0 +1,30 @@
+== 1. the per-CTA K chain ==
+   K-invariance at N=128 (BN=64): K=1536..10240 -> 56.7..61.1 ns/K
+   N-invariance at K=5120 (BN=64): N=64..3840 -> 293..295 us
+   => one CTA costs ~BN*K*0.897 ns regardless of how many CTAs there are
+
+case                 CTA waves      us   ns/K resident chain x
+auto BN64 N=64         1  0.02   293.2  57.27        1    1.00
+auto BN64 N=3840      60  1.00   295.1  57.64        1    1.00
+auto BN64 N=8704     136  2.27   823.2 160.78        1    2.80
+cfg1 BK32 N=8704     136  2.27   616.6 120.43        2    2.10
+cfg1 BK32 N=12288    192  3.20   719.0 140.43        2    2.45
+cfg4 BN32 N=128        4  0.07   161.0  31.45        1    1.10
+cfg4 BN32 N=1920      60  1.00   162.7  31.78        1    1.11
+cfg4 BN32 N=2048      64  1.07   320.2  62.54        1    2.18
+cfg5 BM8 N=3072       48  0.80   295.7  57.75        2    1.01
+
+== 2. why cfg1 wins on gate_up only ==
+   BN and K are equal, so the chain is equal; the only difference is
+   VGPR -> resident CTAs per CU:
+     auto cfg2 BK64: 256thr x 220 VGPR = 56320 of 65536 -> 1 CTA/CU
+     cfg1/cfg5 BK32: 256thr x 124 VGPR = 31744 of 65536 -> 2 CTA/CU
+   gate_up N=8704 -> 136 CTAs = 2.27 waves: with 1 CTA/CU the chain runs 3 times, with 2 CTA/CU it overlaps
+   measured 823.2 -> 616.6 us = 1.335x
+
+== 3. per-K LDS traffic (relative only -- no LDS roof measured here) ==
+  cfg2 BK64 32x64: 6144 B/K/CTA, 160.78 ns/K, dot2 per K per CTA = 1024 (per lane 4)
+  cfg4 BK128 32x32: 4096 B/K/CTA, 31.45 ns/K, dot2 per K per CTA = 512 (per lane 2)
+  cfg4 halves both the chain length and the per-K LDS reads, which
+  is why its 1.8x shows up only while the CTAs fit in one wave: at
+  N>=2048 (64 CTAs > 60 CUs) the chain doubles again (320 us).

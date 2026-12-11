@@ -26,6 +26,9 @@ from vllm.v1.attention.backends.triton_attn import (
 from vllm.v1.attention.ops.triton_reshape_and_cache_flash import (
     triton_reshape_and_cache_flash_diffkv,
 )
+from vllm.v1.attention.ops.triton_unified_attention import (
+    gfx906_decode_segm_dtype,
+)
 from vllm.v1.attention.ops.triton_unified_attention_diffkv import (
     unified_attention_diffkv,
 )
@@ -61,7 +64,7 @@ class TritonAttentionDiffKVMetadataBuilder(TritonAttentionMetadataBuilder):
                 self.num_par_softmax_segments,
                 head_size_v_padded,
             ),
-            dtype=torch.float32,
+            dtype=gfx906_decode_segm_dtype(),
             device=device,
         )
 

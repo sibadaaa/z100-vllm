@@ -25,13 +25,25 @@ HOST="${HOST:-0.0.0.0}"          # 默认对 LAN 开放；HOST=127.0.0.1 可锁�
 PORT="${PORT:-8000}"
 MAXLEN="${MAXLEN:-262144}"
 # S24 L5：MBT 8192（生产）。4096 可省激活 workspace 但 TTFT 略差。
-MBT="${MBT:-8192}"
-UTIL="${UTIL:-0.85}"
-DEVICES="${DEVICES:-0,1,2,3}"
+# S133（2026-11-29 采纳）：MBT 8192 -> 32768（整波 4x8k 一个 admission 步，
+# 消除波内 stagger）。C=4/8k：每路最低 32.55 -> 37.27（最差波）、agg 171.7
+# （>=160 门过）、TTFT 23.4s（<= S128 判负的 G2 线 29.9s——S130 提速后 MBT
+# 的 TTFT 经济性已变）；代价：64k C=1 冷 prefill TTFT 73.9 -> 82.0s（+11%，
+# 压线 81.92s）；KV 需 UTIL 0.85 -> 0.93 补偿（1,444,770 -> 1,727,767，
+# >=1.70M 门）。原始数据 runs/s133-fp8-m16-shape-routing/arms/R2M32K*.json。
+# 回滚 = 本行改回 8192 + UTIL 改回 0.85 + restart（调度侧可独立回滚）。
+MBT="${MBT:-32768}"
+# S133（2026-11-29 采纳）：UTIL 0.85 -> 0.93，补偿 MBT 32768 的激活 workspace
+# 对 KV 池的挤占（资源门 KV >=1.70M）。
+UTIL="${UTIL:-0.93}"
+# S101：TP 可配。DEVICES 缺省跟着 TP 走（TP=2 -> 0,1），避免 4 张卡都可见却只用 2 张。
+TP="${TP:-4}"
+DEVICES="${DEVICES:-$(seq -s, 0 $((TP - 1)))}"
 ITER_DETAILS="${ITER_DETAILS:-0}"   # 1 = --enable-logging-iteration-details（日志量变大）
 
-# S55 WP4（2026-11-05 采纳）：FULL decode graph + MTP k=2。capture 尺寸跟着
-# verify 行数走（1+2 draft -> 2/3/6/12），prefill 保持 eager。
+# S55 WP4（2026-11-05 采纳）：FULL decode graph。capture 尺寸跟着 verify 行数
+# 走；生产自 S102 起由 serve_deploy.sh 覆盖为 MTP k=3 + [1,2,4,8]。
+# 这里的 [2,3,6,12] 只是 k=2 的回退默认值。
 if [ "${EAGER:-0}" = "1" ]; then
   COMPILE_ARGS=(--enforce-eager)
 else
@@ -145,6 +157,12 @@ APIKEY_ARG=()
 ITER_ARGS=()
 [ "${ITER_DETAILS}" = "1" ] && ITER_ARGS=(--enable-logging-iteration-details)
 
+# S132 D2（默认关）：混合步 prefill 聚合预算 --mixed-prefill-token-budget B。
+# 有活跃 decode 时，一步内 prefill（running 续传 + 新 admission）总量封顶 B，
+# decode/MTP 行不受限。A/B： MIXED_PREFILL_BUDGET=1632 bash serve_deploy.sh。
+MIXED_ARGS=()
+[ -n "${MIXED_PREFILL_BUDGET:-}" ] && MIXED_ARGS=(--mixed-prefill-token-budget "${MIXED_PREFILL_BUDGET}")
+
 # MAX_SEQS=4：RequestState UVA buffer 是 (max_num_seqs, max_model_len) int32
 # pinned，4 seqs = 4 MiB，SIGKILL 后重启预算也稳（见 DEPLOY.md §注意）。
 MAX_SEQS="${MAX_SEQS:-4}"
@@ -155,9 +173,12 @@ KV_ARGS=()
 
 # S34/S46：原生 MTP k=2（目标 checkpoint 自带 mtp.* 权重）。SPEC_SET 优先，
 # SPEC_OFF=1 关闭，否则 k=2 默认。
+# 注意：S102 起 serve_deploy.sh 总会给 SPEC_SET 一个默认值，所以 SPEC_OFF 必须
+# 能压过它；否则 drop-in/单次 A/B 的 M=1 回滚路径会静默失效（别加回
+# `&& -z "${SPEC_SET:-}"`）。
 _SPEC_DEFAULT='{"method":"mtp","num_speculative_tokens":2}'
 SPEC="${SPEC_SET:-${SPEC:-${_SPEC_DEFAULT}}}"
-if [ "${SPEC_OFF:-0}" = "1" ] && [ -z "${SPEC_SET:-}" ]; then
+if [ "${SPEC_OFF:-0}" = "1" ]; then
   SPEC=""
   echo "[host-serve] SPEC_OFF=1 -> no --speculative-config (MTP disabled)"
 fi
@@ -168,8 +189,11 @@ SPEC_ARGS=()
 # 所以 match unit 取能整除它的最小值 16，retention 取 1616。
 PREFIX_ARGS=()
 if [ "${S59_PREFIX_CACHE:-1}" = "1" ]; then
+  # retention 必须整除 scheduler_block_size。MTP k=2 时它是 1616；关掉 MTP
+  # （M=1 路径）后变成 1584，因此做成可覆盖，默认值保持与 MTP 生产一致。
   PREFIX_ARGS=(--prefix-match-unit 16 --enable-mamba-shared-prefix-checkpoint \
-               --prefix-cache-retention-interval 1616)
+               --prefix-cache-retention-interval \
+               "${PREFIX_RETENTION_INTERVAL:-1616}")
 fi
 
 # 默认 chat template kwargs：可被 host wrapper 覆盖（如关思考）。
@@ -178,7 +202,7 @@ CHAT_TEMPLATE_KWARGS="${CHAT_TEMPLATE_KWARGS:-${_DEFAULT_CHAT_TEMPLATE_KWARGS}}"
 
 echo "[host-serve] date=$(date -Is) host=$(hostname) user=$(id -un)"
 echo "[host-serve] dcu=$(cat "${DTK_ROOT}/.dtk_version" 2>/dev/null | head -1) python=${PY}"
-echo "[host-serve] model=${MODEL} tp=4 maxlen=${MAXLEN} mbt=${MBT} util=${UTIL} port=${PORT} iter_details=${ITER_DETAILS}"
+echo "[host-serve] model=${MODEL} tp=${TP} devices=${DEVICES} maxlen=${MAXLEN} mbt=${MBT} util=${UTIL} port=${PORT} iter_details=${ITER_DETAILS}"
 echo "[host-serve] compile=${COMPILE_ARGS[*]}"
 echo "[host-serve] spec=${SPEC}"
 echo "[host-serve] chat_template_kwargs=${CHAT_TEMPLATE_KWARGS}"
@@ -189,19 +213,21 @@ mkdir -p "${VLLM_CACHE_ROOT}" 2>/dev/null || true
 CMD=(
   "${PY}" -c 'import torch; from vllm.entrypoints.cli.main import main; main()' serve
   "${MODEL}"
-  --dtype float16 --tensor-parallel-size 4
+  --dtype float16 --tensor-parallel-size "${TP}"
   --gpu-memory-utilization "${UTIL}"
   --skip-mm-profiling --enable-prefix-caching --mamba-cache-mode align
   --max-model-len "${MAXLEN}" --max-num-batched-tokens "${MBT}"
   --served-model-name qwen3.8-27b --host "${HOST}" --port "${PORT}"
   "${APIKEY_ARG[@]}"
   "${ITER_ARGS[@]}"
+  "${MIXED_ARGS[@]}"
   "${MNS_ARGS[@]}"
   "${KV_ARGS[@]}"
   "${PREFIX_ARGS[@]}"
   "${SPEC_ARGS[@]}"
   "${COMPILE_ARGS[@]}"
-  --profiler-config '{"profiler":"torch","torch_profiler_dir":"/mnt/game/s30c-prof","torch_profiler_with_stack":false}'
+  # S104: profiler left off for the decode measurement (it distorts timing and
+  # its warmup capture has been faulting); restore the flag for a profile run.
   --enable-auto-tool-choice --tool-call-parser qwen3_xml --reasoning-parser qwen3
   --enable-prompt-tokens-details
   --override-generation-config '{"temperature":0.7,"repetition_penalty":1.05}'

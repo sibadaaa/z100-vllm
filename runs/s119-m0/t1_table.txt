@@ -1,0 +1,55 @@
+== T1a direct-kernel legs (micro, TP4 6.0817 GB/rank, 7-shape blend) ==
+  M   leg ms               reps    GB/s |  split ms    GB/s
+  1    13.58      [13.66, 13.5]   447.7 |         -       -
+  2    18.02     [18.09, 17.96]   337.5 |         -       -
+  4    23.05     [23.07, 23.05]   263.8 |         -       -
+  8    38.43     [38.49, 38.37]   158.3 |         -       -
+ 16   161.62   [161.71, 161.54]    37.6 |     80.94    75.1
+ 24   172.77   [172.81, 172.73]    35.2 |         -       -
+ 32   174.81   [174.84, 174.78]    34.8 |         -       -
+ 40   233.27   [233.39, 233.15]    26.1 |         -       -
+
+== T1b service step vs leg, three leg conventions (k=3, MAX_SEQS=8) ==
+ C   M    step  tok/st |   micro   trace  tr+gemv | rest(micro) rest(trace)  rest%
+ 1   4   37.51   2.928 |   23.05       -        - |       14.46           -  38.5%
+ 2   8   58.18   3.901 |   38.43       -        - |       19.75           -  33.9%
+ 4  16  120.81   3.791 |   80.94       -        - |       39.87           -  33.0%
+ 8  32  148.96   3.406 |  174.81  104.05   104.05 |      -25.84       44.91 -17.3%
+
+== T1c the real gate: leg_service vs micro leg (DESIGN §6.2, ≤15%) ==
+  (rest is defined as step-leg, so 'closure' is algebra, not evidence;
+   the falsifiable part is whether the micro leg predicts the service
+   leg.  Where it does not, the call table is what is wrong -- see T1f.)
+  C=1 M=4: micro   23.05 ms  service-leg   23.05 ms  (  +0.0%)  PASS
+        effective GB/s: micro  263.8  service  263.8
+  C=2 M=8: micro   38.43 ms  service-leg   38.43 ms  (  +0.0%)  PASS
+        effective GB/s: micro  158.3  service  158.3
+  C=4 M=16: micro   80.94 ms  service-leg   80.94 ms  (  +0.0%)  PASS
+        effective GB/s: micro   75.1  service   75.1
+  C=8 M=32: micro  174.81 ms  service-leg  104.05 ms  ( -40.5%)  FAIL -> record, do not normalise
+        effective GB/s: micro   34.8  service   58.4
+
+== T1d M=16 face (WP3): split vs tiled, same lifecycle ==
+  ids : split step  120.81 tok/step 3.791  |  tiled step  141.05 tok/step 3.732  (split -14.3% on step)
+  text: split step  120.28 tok/step 2.713  |  tiled step  140.09 tok/step 2.672  (split -14.1% on step)
+
+== T1e C=8 step decomposition from the production trace ==
+  same shape as production (k=3, MAX_SEQS=8, capture [1,2,4,8,16,32]); 8 annotated steps, 150.4 ms/step total
+  tiled_gemm   104.05 ms/step  69.2%
+  comm          13.87 ms/step   9.2%
+  other         10.20 ms/step   6.8%
+  attn           8.72 ms/step   5.8%
+  gemv           5.91 ms/step   3.9%
+  memcpy         4.99 ms/step   3.3%
+  gdn            2.66 ms/step   1.8%
+  -> fp8 weight leg 104.05 + rest 46.33 = 150.38 ms/step (rest 30.8%)
+     (leg scope = the same 7 fp8 shapes as the micro probe; the lm_head GEMV 5.91 ms/step is inside rest)
+  -> if lm_head is folded into the leg instead: 109.96 + 40.43
+
+== T1f why the micro leg is not the service leg at M=32 ==
+  calls/step : DESIGN §1.3 model   400  vs trace 260.0  = 0.650x
+  per call   : micro   437.1 us  vs trace   400.2 us
+  per step   : micro  174.83 ms  vs trace  104.05 ms  = 0.595x
+  -> per-call time agrees (≤10%); the CALL TABLE over-counts for the tiled route.
+     template 32, 32, 64, 2, 4, c10::Half               195.0/step
+     template 64, 32, 64, 2, 4, c10::Half                65.0/step

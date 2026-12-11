@@ -1,0 +1,12 @@
+[arm 11:15:40] k3b: k=3 retention=1632 capture=[1,2,4,8,16,32] extras=none cache=/mnt/game/vllm-cache-g2
+[arm 11:19:16] k3b: health 200 after 216s
+### k3b (2026-11-24T11:19:16+00:00) k=3 retention=1632 capture=[1,2,4,8,16,32]
+(APIServer pid=497637) INFO 11-24 11:18:46 [kv_cache_utils.py:866] kv lcm block sizes 1632
+(Worker_TP1 pid=498135) INFO 11-24 11:17:59 [interface.py:1105] Setting attention block size to 1632 tokens to ensure that attention page size is >= mamba page size.
+[arm 11:22:01] k3b: step sweep rc=0
+[arm 11:22:52] k3b: acc C=8 ids rc=0
+[arm 11:23:53] k3b: acc C=8 text rc=0
+[arm 11:24:14] k3b: acc C=4 text rc=0
+[arm 11:24:56] k3b: acc C=8 s119text rc=0
+runs/s122-m34/run_arm_k.sh: line 155: 497637 Killed                  nohup "${CMD_ARR[@]}" >> "$OUT/arm_${TAG}.log" 2>&1
+[arm 11:25:05] k3b: done (0 workers left)

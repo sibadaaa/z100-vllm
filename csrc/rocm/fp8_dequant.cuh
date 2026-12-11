@@ -98,8 +98,14 @@ __global__ void fp8_dequant_to_fp16_kernel(
 #pragma unroll
       for (int b = 0; b < 4; ++b) {
         const uint32_t code = (w[u] >> (8 * b)) & 0xFFu;
+#ifdef VLLM_GEMV_W_ALU
+        // S124 P2: table-free e4m3fn code (entry point gates e5m2 out).
+        const __half raw = __ushort_as_half(
+            vllm::gfx906_emu::fp8_to_f16_bits(code));
+#else
         const __half raw =
             __ushort_as_half(vllm::gfx906_emu::fp8_lut_u16(sl, code));
+#endif
         h[u * 4 + b] = __float2half(__half2float(raw) * s);
       }
     }
