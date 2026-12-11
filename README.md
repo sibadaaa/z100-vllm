@@ -572,18 +572,19 @@ bash start.sh logs -f      # 跟随日志
 - 启动链、回滚点、禁令与完整 env 表见 [DEPLOY.md](DEPLOY.md)；
   编译与换内核见 [BUILD.md](BUILD.md)。
 
-生产 env 摘要（2026-11-15 现役；完整清单以 `serve_deploy.sh` 为准）：
+生产 env 摘要（2026-12-02 现役；完整清单以 `serve_deploy.sh` / `launch_mtp2.sh` 为准）：
 
 | 组 | 关键开关 |
 |---|---|
 | 通信 | `VLLM_DCU_CUSTOM_AR=1`、`VLLM_DCU_CUSTOM_AR_ALLOC=finegrained`、`VLLM_CUSTOM_ALLREDUCE_ALGO=oneshot`、`VLLM_DCU_CUSTOM_AR_MAX_KIB=128`、`VLLM_DCU_CUSTOM_AR_FUSION=1`（`_MLP=0` 硬锁） |
-| 线性 | `VLLM_DCU_FP8_W8A16=1`、`VLLM_DCU_FP16_PREFILL=auto`、`VLLM_DCU_FP8_GEMV_STREAM_ROWS=4`、`VLLM_DCU_FP8_GEMV_M1=1`、`VLLM_DCU_FP8_GEMV_MAX_M=16`（内核上限 clamp 到 8）、`VLLM_DCU_FP8_DECODE_CFG=35` |
+| 线性 | `VLLM_DCU_FP8_W8A16=1`、`VLLM_DCU_FP16_PREFILL=auto`、`VLLM_DCU_FP8_GEMV_STREAM_ROWS=4`、`VLLM_DCU_FP8_GEMV_M1=1`、`VLLM_DCU_FP8_GEMV_MAX_M=16`（内核上限 clamp 到 8）、`VLLM_DCU_FP8_DECODE_CFG=35`、`VLLM_DCU_SMALLM_GEMM=rocblas`（S121：token≥4 的小 GEMM 走 rocBLAS，out≤8192 或 token≥16；`rocblas-n4k` = 去掉 token≥16 出口、out≤4096 的实验值，默认关） |
 | GDN | `VLLM_GFX906_GDN_DEC_M1=1`、`VLLM_QWEN35_MTP_GDN_TRITON=1`、`VLLM_GFX906_GDN_CHUNKED_PREFILL=1` |
 | Attention | `VLLM_GFX906_ATTN_DECODE_BLOCK_M=16`、`VLLM_GFX906_ATTN_VERIFY_3D=1`、`VLLM_GFX906_ATTN_DECODE_HIP_INNER=1`、`VLLM_GFX906_ATTN_PREFILL_HIP_INNER=1`、`VLLM_GFX906_ATTN_PREFILL_3D_MIN_CTX=4096` |
 | 精度/KV | `KV_DTYPE=int8_per_token_head`、`VLLM_DCU_PREFILL_INT8_PC=1`、`VLLM_DCU_PREFILL_INT8_PC_MIN_M=1024` |
 | 缓存 | `S59_PREFIX_CACHE=1`（match 16 + mamba shared checkpoint + retention 1616，三开关同开） |
 | 投机 | `--speculative-config '{"method":"mtp","num_speculative_tokens":2}'` |
 | 图 | `--compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":[2,3,6,12]}'` |
+| 调度/显存 | `MBT=32768`、`UTIL=0.93`（`launch_mtp2.sh`，S133 采纳：整波 admission；回滚 = 8192/0.85） |
 | 数值 | `ROCBLAS_WORKSPACE_CONFIG=:4096:8`、`HIPBLAS_WORKSPACE_CONFIG=:4096:8` |
 
 > **运维注意**：不要手工 `vllm serve` 抢 8000 端口；停止用 `bash start.sh stop`
